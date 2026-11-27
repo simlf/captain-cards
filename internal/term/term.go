@@ -117,6 +117,25 @@ type hcTerminal struct {
 	State   string            `json:"state"`
 	Status  *string           `json:"status"`
 	Labels  map[string]string `json:"labels"`
+	// Foreground is the program running in the shell right now; its cwd is
+	// where the captain really is (Cwd is only where the terminal started).
+	Foreground *struct {
+		Name string `json:"name"`
+		Cwd  string `json:"cwd"`
+	} `json:"foreground"`
+}
+
+// liveCwd is the foreground program's folder, else the terminal's.
+func (t hcTerminal) liveCwd() string {
+	if t.Foreground != nil && t.Foreground.Cwd != "" {
+		return t.Foreground.Cwd
+	}
+	return t.Cwd
+}
+
+// runsClaude is true when Claude Code is the foreground program.
+func (t hcTerminal) runsClaude() bool {
+	return t.Foreground != nil && strings.Contains(t.Foreground.Name, "claude")
 }
 
 func hcGet(t string) (hcTerminal, error) {
@@ -156,10 +175,11 @@ func (hcHost) Captain(home string) (Captain, bool) {
 			}
 		}
 	}
+	fromTab := len(cands) > 0
 	if len(cands) == 0 && home != "" { // opened elsewhere: any terminal in the home
 		ts, _ := hcList("")
 		for _, t := range ts {
-			if t.Address != self && t.State == "live" && samePath(t.Cwd, home) {
+			if t.Address != self && t.State == "live" {
 				cands = append(cands, t)
 			}
 		}
@@ -167,14 +187,29 @@ func (hcHost) Captain(home string) (Captain, bool) {
 	if len(cands) == 0 {
 		return Captain{}, false
 	}
-	pick := cands[0]
-	for _, t := range cands {
-		if home != "" && samePath(t.Cwd, home) {
-			pick = t
-			break
+	// hc ls has no foreground details: read each candidate once.
+	for i, t := range cands {
+		if full, err := hcGet(t.Address); err == nil {
+			cands[i] = full
 		}
 	}
-	c := Captain{ID: pick.Address, Cwd: pick.Cwd}
+	pick, best := cands[0], -1
+	for _, t := range cands {
+		score := 0
+		if t.runsClaude() {
+			score += 2
+		}
+		if home != "" && samePath(t.liveCwd(), home) {
+			score += 4
+		}
+		if score > best {
+			pick, best = t, score
+		}
+	}
+	if !fromTab && best < 4 {
+		return Captain{}, false // nothing outside the tab sits in the home
+	}
+	c := Captain{ID: pick.Address, Cwd: pick.liveCwd()}
 	if pick.Status != nil {
 		c.Status = *pick.Status
 	}
