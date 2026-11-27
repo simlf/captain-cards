@@ -1,0 +1,49 @@
+# herdr plugin manifest for captain-cards.
+# Install: herdr plugin install simlf/captain-cards  (or herdr plugin link <clone>)
+# Field names follow the same manifest schema as pr-deck. The binary lands in
+# ~/go/bin, which must be on PATH.
+id = "captain-cards"
+name = "captain-cards"
+version = "0.1.0"
+min_herdr_version = "0.9.3"
+platforms = ["macos", "linux"]
+description = "firstmate's last reply as answerable cards, plus a herdr shortcut trainer"
+
+[[build]]
+command = ["go", "install", "./cmd/captain-cards"]
+
+# Toast when firstmate settles with a decision or a command for you, and at
+# most one shortcut tip a day.
+[[events]]
+on = "pane.agent_status_changed"
+command = ["captain-cards", "event"]
+
+[[panes]]
+id = "cards"
+title = "captain-cards"
+description = "firstmate's last reply: TL;DR, decisions, run-by-you commands, FYI"
+placement = "popup"
+width = "90%"
+height = "85%"
+command = ["captain-cards", "cards"]
+
+[[panes]]
+id = "keys"
+title = "herdr shortcuts"
+description = "Cheat sheet of your herdr keys, with a flashcard quiz"
+placement = "popup"
+width = "80%"
+height = "85%"
+command = ["captain-cards", "keys"]
+
+[[actions]]
+id = "cards"
+title = "captain-cards: reply cards"
+contexts = ["global", "workspace", "pane"]
+command = ["captain-cards", "open", "cards"]
+
+[[actions]]
+id = "keys"
+title = "captain-cards: herdr shortcuts trainer"
+contexts = ["global", "workspace", "pane"]
+command = ["captain-cards", "open", "keys"]
