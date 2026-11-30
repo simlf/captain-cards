@@ -26,6 +26,7 @@ type Answers struct {
 	Note     map[string]string `json:"note,omitempty"`   // card id -> free text
 	Split    map[string]string `json:"split,omitempty"`  // run card id -> pane id
 	Attach   map[string]bool   `json:"attach,omitempty"` // run card id -> send output back
+	Ran      map[string]int64  `json:"ran,omitempty"`    // run card id -> unix time its output was first seen
 	Sent     bool              `json:"sent,omitempty"`
 	Notified bool              `json:"notified,omitempty"` // toast shown for this reply
 }
@@ -106,6 +107,9 @@ func (f *File) For(id string) *Answers {
 	}
 	if a.Attach == nil {
 		a.Attach = map[string]bool{}
+	}
+	if a.Ran == nil {
+		a.Ran = map[string]int64{}
 	}
 	return a
 }
