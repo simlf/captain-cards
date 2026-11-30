@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 )
@@ -41,5 +43,36 @@ func TestViewAndMessage(t *testing.T) {
 		if !strings.Contains(msg, "D1 (api-worker: Apply now or Sunday?) → Sunday") || !strings.Contains(msg, "192.0.2.10 db1") {
 			t.Fatalf("message:\n%s", msg)
 		}
+	}
+}
+
+func TestRunAgainNeedsShiftX(t *testing.T) {
+	d := reply.Parse("```captain-cards\ntldr: t\nrun: svc | read | up? | uptime\n```")
+	tests := []struct {
+		name, key string
+		ran       bool
+		want      string
+	}{
+		{"not run: x opens split", "x", false, "no captain pane found"},
+		{"run: x asks to confirm", "x", true, "already run at "},
+		{"run: X opens split", "X", true, "no captain pane found"},
+		{"not run: X opens split", "X", false, "no captain pane found"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &model{d: d, file: &state.File{}, outputs: map[string]string{}, w: 140, h: 40}
+			m.a = m.file.For("x")
+			m.act = []int{0}
+			if tc.ran {
+				m.a.Ran["C1"] = 1700000000
+			}
+			m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(tc.key)})
+			if !strings.Contains(m.status, tc.want) {
+				t.Fatalf("status %q, want %q", m.status, tc.want)
+			}
+			if tc.ran && tc.key == "x" && !strings.Contains(m.status, "press X (shift+x) to run again") {
+				t.Fatalf("status %q", m.status)
+			}
+		})
 	}
 }
