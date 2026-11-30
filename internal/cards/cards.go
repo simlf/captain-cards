@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -82,6 +83,9 @@ func (m *model) captureOutputs() {
 		}
 		if out, ran := Extract(c.Command, raw); ran {
 			m.outputs[id] = out
+			if _, seen := m.a.Ran[id]; !seen {
+				m.a.Ran[id] = time.Now().Unix()
+			}
 		}
 	}
 }
@@ -185,8 +189,12 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 			m.editing = true
 			m.buf = []rune(m.a.Note[c.ID])
 		}
-	case "x":
+	case "x", "X":
 		if has && c.Kind == reply.Run {
+			if at, ran := m.ranAt(c.ID); ran && k == "x" {
+				m.status = fmt.Sprintf("already run at %s: press X (shift+x) to run again", at)
+				return nil
+			}
 			return m.openSplit(c)
 		}
 	case "y":
@@ -243,6 +251,15 @@ func (m *model) editKey(msg tea.KeyMsg) tea.Cmd {
 		m.buf = append(m.buf, msg.Runes...)
 	}
 	return nil
+}
+
+// ranAt is the HH:MM a run card's output was first seen, when it was run.
+func (m *model) ranAt(id string) (string, bool) {
+	t, ok := m.a.Ran[id]
+	if !ok {
+		return "", false
+	}
+	return time.Unix(t, 0).Format("15:04"), true
 }
 
 // attach defaults to true once a split exists.
@@ -523,7 +540,11 @@ func (m *model) cardView(c reply.Card, focused bool, w int) string {
 		}
 		b.WriteString(theme.On(theme.Ink, theme.Code).Width(w-4).Render(wrap("$ "+c.Command, w-4)) + "\n")
 		var acts []string
-		acts = append(acts, theme.On(theme.White, theme.Green).Bold(true).Render(" x · open in split (typed, not run) "))
+		if _, ran := m.ranAt(c.ID); ran {
+			acts = append(acts, theme.On(theme.White, theme.Orange).Bold(true).Render(" X · run again in split (typed, not run) "))
+		} else {
+			acts = append(acts, theme.On(theme.White, theme.Green).Bold(true).Render(" x · open in split (typed, not run) "))
+		}
 		acts = append(acts, theme.On(theme.Ink, theme.Bar).Render(" y · copy "))
 		if pane, ok := m.a.Split[c.ID]; ok {
 			if _, ran := m.outputs[c.ID]; ran {
@@ -562,6 +583,11 @@ func (m *model) footer() string {
 		left = bar.Foreground(theme.Muted).Render("will send: ") + bar.Render(preview)
 	}
 	keys := "tab next · a-h pick · w write · x split · y copy · ⏎ send"
+	if c, ok := m.focused(); ok && c.Kind == reply.Run {
+		if _, ran := m.ranAt(c.ID); ran {
+			keys = "tab next · w write · x already run · X run again · y copy · ⏎ send"
+		}
+	}
 	if m.a.Sent {
 		keys = "already sent once · ⏎ sends again"
 	}
