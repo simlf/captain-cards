@@ -88,8 +88,8 @@ func FromFile(path string) (Reply, error) {
 func Latest(r io.Reader, skipFirst bool) (Reply, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	var texts []string
-	var at time.Time
+	var texts, withBlock []string
+	var at, withBlockAt time.Time
 	first := true
 	for sc.Scan() {
 		line := sc.Bytes()
@@ -105,6 +105,9 @@ func Latest(r io.Reader, skipFirst bool) (Reply, error) {
 		switch e.Type {
 		case "user":
 			if !e.IsMeta && isPrompt(e.Message.Content) {
+				if hasFence(texts) {
+					withBlock, withBlockAt = texts, at
+				}
 				texts, at = nil, time.Time{}
 			}
 		case "assistant":
@@ -119,6 +122,9 @@ func Latest(r io.Reader, skipFirst bool) (Reply, error) {
 	if err := sc.Err(); err != nil {
 		return Reply{}, err
 	}
+	if !hasFence(texts) && withBlock != nil {
+		texts, at = withBlock, withBlockAt
+	}
 	var kept []string
 	for i, t := range texts {
 		last := i == len(texts)-1
@@ -132,16 +138,27 @@ func Latest(r io.Reader, skipFirst bool) (Reply, error) {
 // isPrompt is true for a message the captain (or a wake) typed, false for a
 // tool result echoed back as a user entry.
 func isPrompt(raw json.RawMessage) bool {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) > 0 && raw[0] == '"' {
-		return true
-	}
-	for _, b := range blocks(raw) {
-		if b.Type == "text" {
+	for _, b := range blocks(bytes.TrimSpace(raw)) {
+		if b.Type == "text" && !isWake(b.Text) {
 			return true
 		}
 	}
 	return false
+}
+
+// isWake is true for a notice the harness injects as a user entry.
+func isWake(text string) bool {
+	t := strings.TrimSpace(text)
+	for _, p := range []string{"<task-notification>", "FIRSTMATE SUPERVISION WAKE", "<system-reminder>", "[SYSTEM NOTIFICATION"} {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return strings.Contains(t, "Stop hook")
+}
+
+func hasFence(texts []string) bool {
+	return strings.Contains(strings.Join(texts, "\n"), "```captain-cards")
 }
 
 func blocks(raw json.RawMessage) []block {
