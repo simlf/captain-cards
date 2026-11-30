@@ -64,3 +64,43 @@ func TestLatestKeepsOnlyLastTurn(t *testing.T) {
 		t.Fatal("timestamp missing")
 	}
 }
+
+func wakeLog(tail ...string) string {
+	return strings.Join(append([]string{
+		`{"type":"user","message":{"content":"question"}}`,
+		`{"type":"assistant","timestamp":"2026-11-27T10:12:00Z","message":{"content":[{"type":"text","text":"Done.\n` + "```captain-cards\\ntldr: ok\\n```" + `"}]}}`,
+	}, tail...), "\n")
+}
+
+func TestLatestIgnoresWake(t *testing.T) {
+	for _, w := range []string{
+		"<task-notification> <summary>Stop hook feedback</summary>",
+		"FIRSTMATE SUPERVISION WAKE: signal",
+		"[SYSTEM NOTIFICATION - NOT USER INPUT] x",
+	} {
+		log := wakeLog(`{"type":"user","message":{"content":[{"type":"text","text":"` + w + `"}]}}`)
+		r, err := Latest(strings.NewReader(log), false)
+		if err != nil || !strings.Contains(r.Text, "captain-cards") {
+			t.Fatalf("wake %q lost the reply: %q %v", w, r.Text, err)
+		}
+	}
+}
+
+func TestLatestKeepsLastBlockReply(t *testing.T) {
+	log := wakeLog(
+		`{"type":"user","message":{"content":"thanks"}}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"Short status."}]}}`,
+	)
+	r, err := Latest(strings.NewReader(log), false)
+	if err != nil || !strings.Contains(r.Text, "captain-cards") {
+		t.Fatalf("block reply lost: %q %v", r.Text, err)
+	}
+}
+
+func TestLatestOnlyWakesIsEmpty(t *testing.T) {
+	log := `{"type":"user","message":{"content":"<task-notification> x"}}`
+	r, err := Latest(strings.NewReader(log), false)
+	if err != nil || r.Text != "" {
+		t.Fatalf("want empty, got %q %v", r.Text, err)
+	}
+}

@@ -49,7 +49,11 @@ func Load(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, v)
+	if err := json.Unmarshal(b, v); err != nil {
+		_ = os.Rename(path(name), path(name)+".bad") // keep the evidence, start empty
+		return nil
+	}
+	return nil
 }
 
 // Save writes a JSON state file atomically.
@@ -61,11 +65,19 @@ func Save(name string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp := path(name) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(Dir(), name+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path(name))
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	return os.Rename(f.Name(), path(name))
 }
 
 // For returns (creating) the answers for a reply id.
