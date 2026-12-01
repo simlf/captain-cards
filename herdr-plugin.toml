@@ -12,8 +12,8 @@ description = "firstmate's last reply as answerable cards, plus a herdr shortcut
 [[build]]
 command = ["go", "install", "./cmd/captain-cards"]
 
-# Toast when firstmate settles with a decision or a command for you, and at
-# most one shortcut tip a day.
+# When firstmate settles: toast and mark the pane when a decision or a command
+# waits for you (cleared once answered), and at most one shortcut tip a day.
 [[events]]
 on = "pane.agent_status_changed"
 command = ["captain-cards", "event"]

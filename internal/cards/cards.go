@@ -11,12 +11,12 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
+	"github.com/simlf/captain-cards/internal/keys"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 	"github.com/simlf/captain-cards/internal/term"
-	"github.com/simlf/captain-cards/internal/theme"
+	"github.com/simlf/captain-cards/internal/waiting"
 )
 
 const stateFile = "answers.json"
@@ -33,22 +33,43 @@ type Input struct {
 	Home    string
 }
 
+// screen is one of the popup's tabs.
+type screen int
+
+const (
+	screenDecisions screen = iota
+	screenRun
+	screenFYI
+	screenReply
+)
+
 type model struct {
 	in      Input
 	d       reply.Digest
 	file    *state.File
 	a       *state.Answers
 	act     []int // indexes of actionable cards (decide, run) in d.Cards
-	focus   int
+	focus   int   // index into act
+	fyiSel  int   // selected FYI card, among the FYI cards
+	tab     screen
+	prev    screen // the screen before this one: where esc in the full reply goes
+	last    map[screen]int
 	editing bool
 	buf     []rune
-	showFYI bool
-	reading bool // full reply view
-	scroll  int
+	help    bool
 	outputs map[string]string
 	status  string
 	w, h    int
 	quitMsg string
+	keysReq bool // the captain asked for the shortcut trainer
+
+	// scrolling and mouse: set by View, used by Update
+	lscroll, dscroll, rscroll int
+	follow                    bool
+	hits                      []span
+	wide                      bool
+	leftEnd                   int // columns before the detail pane start (wide layout)
+	bodyH                     int
 }
 
 // Run starts the popup and returns a line to print after it closes.
@@ -64,10 +85,46 @@ func Run(in Input) (string, error) {
 		}
 	}
 	m.captureOutputs()
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err := p.Run()
+	m.start()
+	var err error
+	for {
+		p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+		if _, err = p.Run(); err != nil || !m.keysReq {
+			break
+		}
+		// The shortcut trainer is its own screen: run it in this same popup,
+		// then come back to the cards.
+		m.keysReq = false
+		_ = state.Save(stateFile, m.file)
+		if err = keys.TrainFromCards(); err != nil {
+			break
+		}
+	}
 	_ = state.Save(stateFile, m.file)
+	m.syncWaiting()
 	return m.quitMsg, err
+}
+
+// syncWaiting refreshes the durable "waiting on you" mark in the host UI.
+func (m *model) syncWaiting() {
+	if !m.in.Found {
+		return
+	}
+	_ = m.in.Host.Waiting(m.in.Captain, waiting.Of(m.d, m.a).Label())
+}
+
+// start picks the first screen that has something for the captain.
+func (m *model) start() {
+	switch {
+	case m.d.Count(reply.Decide) > 0:
+		m.switchTo(screenDecisions)
+	case m.d.Count(reply.Run) > 0:
+		m.switchTo(screenRun)
+	case m.d.Count(reply.FYI) > 0:
+		m.switchTo(screenFYI)
+	default:
+		m.switchTo(screenReply)
+	}
 }
 
 // captureOutputs reads back what the captain ran in each split.
@@ -130,11 +187,151 @@ func (m *model) card(id string) (reply.Card, bool) {
 	return reply.Card{}, false
 }
 
+// focused is the selected decide or run card, when the screen shows one.
 func (m *model) focused() (reply.Card, bool) {
-	if len(m.act) == 0 {
+	if len(m.act) == 0 || m.tab == screenFYI || m.tab == screenReply {
 		return reply.Card{}, false
 	}
 	return m.d.Cards[m.act[m.focus]], true
+}
+
+// kindOf is the card kind a screen lists.
+func kindOf(s screen) reply.Kind {
+	switch s {
+	case screenRun:
+		return reply.Run
+	case screenFYI:
+		return reply.FYI
+	}
+	return reply.Decide
+}
+
+// screenOf is the screen a card lives on.
+func screenOf(k reply.Kind) screen {
+	switch k {
+	case reply.Run:
+		return screenRun
+	case reply.FYI:
+		return screenFYI
+	}
+	return screenDecisions
+}
+
+// onScreen lists the card indexes (into d.Cards) of a card screen.
+func (m *model) onScreen(s screen) []int {
+	var out []int
+	for i, c := range m.d.Cards {
+		if c.Kind == kindOf(s) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// switchTo changes screen. Decisions and run keep their own cursor.
+func (m *model) switchTo(s screen) {
+	if s != m.tab {
+		m.prev = m.tab
+	}
+	m.tab = s
+	m.follow, m.dscroll, m.lscroll, m.rscroll = true, 0, 0, 0
+	m.editing = false
+	if s == screenDecisions || s == screenRun {
+		if m.last == nil {
+			m.last = map[screen]int{}
+		}
+		if c, ok := m.curCard(); ok && screenOf(c.Kind) == s {
+			return
+		}
+		for ai, i := range m.act {
+			if screenOf(m.d.Cards[i].Kind) == s {
+				if want, ok := m.last[s]; ok && want < len(m.act) && screenOf(m.d.Cards[m.act[want]].Kind) == s {
+					ai = want
+				}
+				m.focus = ai
+				return
+			}
+		}
+	}
+}
+
+// curCard is the card the cursor is on, whatever the screen.
+func (m *model) curCard() (reply.Card, bool) {
+	if len(m.act) == 0 || m.focus >= len(m.act) {
+		return reply.Card{}, false
+	}
+	return m.d.Cards[m.act[m.focus]], true
+}
+
+// move steps the cursor: through all decide and run cards in order (crossing
+// from decisions to run), through the FYI cards, or scrolls the full reply.
+func (m *model) move(d int) {
+	switch m.tab {
+	case screenFYI:
+		if n := len(m.onScreen(screenFYI)); n > 0 {
+			m.fyiSel = (m.fyiSel + d + n) % n
+		}
+	case screenReply:
+		m.rscroll = max(0, m.rscroll+d)
+		return
+	default:
+		if n := len(m.act); n > 0 {
+			m.focus = (m.focus + d + n) % n
+			m.tab = screenOf(m.d.Cards[m.act[m.focus]].Kind)
+			if m.last == nil {
+				m.last = map[screen]int{}
+			}
+			m.last[m.tab] = m.focus
+		}
+	}
+	m.follow, m.dscroll = true, 0
+}
+
+// edge jumps to the first or last card of the screen.
+func (m *model) edge(last bool) {
+	switch m.tab {
+	case screenReply:
+		if last {
+			m.rscroll = 1 << 20
+		} else {
+			m.rscroll = 0
+		}
+		return
+	case screenFYI:
+		m.fyiSel = 0
+		if last {
+			m.fyiSel = max(0, len(m.onScreen(screenFYI))-1)
+		}
+	default:
+		var mine []int
+		for ai, i := range m.act {
+			if screenOf(m.d.Cards[i].Kind) == m.tab {
+				mine = append(mine, ai)
+			}
+		}
+		if len(mine) == 0 {
+			return
+		}
+		m.focus = mine[0]
+		if last {
+			m.focus = mine[len(mine)-1]
+		}
+		m.last[m.tab] = m.focus
+	}
+	m.follow, m.dscroll = true, 0
+}
+
+// scrollBy scrolls the detail pane, or the single column.
+func (m *model) scrollBy(n int) {
+	m.follow = false
+	switch {
+	case m.tab == screenReply:
+		m.rscroll = max(0, m.rscroll+n)
+	case m.wide && (m.tab == screenDecisions || m.tab == screenRun):
+		m.dscroll = max(0, m.dscroll+n)
+	default:
+		m.lscroll = max(0, m.lscroll+n)
+	}
 }
 
 func (m *model) Init() tea.Cmd { return nil }
@@ -143,26 +340,140 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
+		m.follow = true
 	case tea.KeyMsg:
+		if m.help {
+			if msg.String() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			m.help = false
+			return m, nil
+		}
 		if m.editing {
 			return m, m.editKey(msg)
 		}
-		if m.reading {
-			switch msg.String() {
-			case "j", "down":
-				m.scroll++
-			case "k", "up":
-				if m.scroll > 0 {
-					m.scroll--
-				}
-			case "r", "esc", "q":
-				m.reading, m.scroll = false, 0
-			}
-			return m, nil
-		}
 		return m, m.key(msg)
+	case tea.MouseMsg:
+		return m, m.mouse(msg)
 	}
 	return m, nil
+}
+
+// mouse handles a click on a visible region and the wheel.
+func (m *model) mouse(msg tea.MouseMsg) tea.Cmd {
+	switch {
+	case msg.Button == tea.MouseButtonWheelUp && msg.Action == tea.MouseActionPress:
+		m.wheel(msg.X, -3)
+	case msg.Button == tea.MouseButtonWheelDown && msg.Action == tea.MouseActionPress:
+		m.wheel(msg.X, 3)
+	case msg.Button == tea.MouseButtonLeft && msg.Action == tea.MouseActionPress:
+		if m.help {
+			m.help = false
+			return nil
+		}
+		if m.editing {
+			return nil // finish or cancel the answer first
+		}
+		if a, ok := m.hitAt(msg.X, msg.Y); ok {
+			m.status = ""
+			return m.do(a)
+		}
+	}
+	return nil
+}
+
+// wheel scrolls the pane under the pointer.
+func (m *model) wheel(x, n int) {
+	if m.help {
+		return
+	}
+	m.follow = false
+	switch {
+	case m.tab == screenReply:
+		m.rscroll = max(0, m.rscroll+n)
+	case m.wide && x >= m.leftEnd && m.tab != screenFYI:
+		m.dscroll = max(0, m.dscroll+n)
+	default:
+		m.lscroll = max(0, m.lscroll+n)
+	}
+}
+
+// hitAt finds the clickable region under a screen cell. Later regions win.
+func (m *model) hitAt(x, y int) (action, bool) {
+	for i := len(m.hits) - 1; i >= 0; i-- {
+		s := m.hits[i]
+		if s.y == y && x >= s.x0 && x < s.x1 {
+			return s.act, true
+		}
+	}
+	return action{}, false
+}
+
+// do runs what a click asks for, through the same methods the keys use.
+func (m *model) do(a action) tea.Cmd {
+	switch a.kind {
+	case actTab:
+		m.switchTo(screen(a.n))
+	case actSend:
+		return m.send()
+	case actClose:
+		if m.tab == screenReply {
+			m.switchTo(m.prev)
+			return nil
+		}
+		return tea.Quit
+	case actHelp:
+		m.help = true
+	case actKeys:
+		m.keysReq = true
+		return tea.Quit
+	case actSelect, actPick, actWrite, actRun, actCopy, actAttach:
+		if !m.selectCard(a.id) {
+			return nil
+		}
+		c, _ := m.focused()
+		switch a.kind {
+		case actPick:
+			m.pick(c, a.n)
+		case actWrite:
+			m.beginWrite(c)
+		case actRun:
+			return m.runCard(c, a.n == 1)
+		case actCopy:
+			m.copyCmd(c)
+		case actAttach:
+			m.toggleAttach(c)
+		}
+	}
+	return nil
+}
+
+// selectCard puts the cursor on a card by id.
+func (m *model) selectCard(id string) bool {
+	if c, ok := m.card(id); ok && c.Kind == reply.FYI {
+		for n, i := range m.onScreen(screenFYI) {
+			if m.d.Cards[i].ID == id {
+				m.fyiSel = n
+			}
+		}
+		m.dscroll = 0
+		return true
+	}
+	for ai, i := range m.act {
+		if m.d.Cards[i].ID == id {
+			if m.focus != ai || m.tab != screenOf(m.d.Cards[i].Kind) {
+				m.dscroll = 0
+			}
+			m.focus = ai
+			m.tab = screenOf(m.d.Cards[i].Kind)
+			if m.last == nil {
+				m.last = map[screen]int{}
+			}
+			m.last[m.tab] = ai
+			return true
+		}
+	}
+	return false
 }
 
 func (m *model) key(msg tea.KeyMsg) tea.Cmd {
@@ -170,60 +481,119 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 	c, has := m.focused()
 	k := msg.String()
 	switch k {
-	case "q", "esc", "ctrl+c":
+	case "ctrl+c":
 		return tea.Quit
+	case "q", "esc":
+		if m.tab == screenReply {
+			m.switchTo(m.prev)
+			return nil
+		}
+		return tea.Quit
+	case "?":
+		m.help = true
 	case "tab", "j", "down":
-		if len(m.act) > 0 {
-			m.focus = (m.focus + 1) % len(m.act)
-		}
+		m.move(1)
 	case "shift+tab", "k", "up":
-		if len(m.act) > 0 {
-			m.focus = (m.focus + len(m.act) - 1) % len(m.act)
-		}
+		m.move(-1)
+	case "home", "g":
+		m.edge(false)
+	case "end", "G":
+		m.edge(true)
+	case "pgdown", "ctrl+d":
+		m.scrollBy(max(3, m.bodyH-2))
+	case "pgup", "ctrl+u":
+		m.scrollBy(-max(3, m.bodyH-2))
+	case "1":
+		m.switchTo(screenDecisions)
+	case "2":
+		m.switchTo(screenRun)
+	case "3":
+		m.switchTo(screenFYI)
+	case "4":
+		m.switchTo(screenReply)
+	case "right", "]":
+		m.switchTo(screen((int(m.tab) + 1) % 4))
+	case "left", "[":
+		m.switchTo(screen((int(m.tab) + 3) % 4))
 	case "f":
-		m.showFYI = !m.showFYI
+		if m.tab == screenFYI {
+			m.switchTo(m.prev)
+		} else {
+			m.switchTo(screenFYI)
+		}
 	case "r":
-		m.reading = true
+		if m.tab == screenReply {
+			m.switchTo(m.prev)
+		} else {
+			m.switchTo(screenReply)
+		}
+	case "t":
+		m.keysReq = true
+		return tea.Quit
 	case "w":
 		if has {
-			m.editing = true
-			m.buf = []rune(m.a.Note[c.ID])
+			m.beginWrite(c)
 		}
 	case "x", "X":
 		if has && c.Kind == reply.Run {
-			if at, ran := m.ranAt(c.ID); ran && k == "x" {
-				m.status = fmt.Sprintf("already run at %s: press X (shift+x) to run again", at)
-				return nil
-			}
-			return m.openSplit(c)
+			return m.runCard(c, k == "X")
 		}
 	case "y":
 		if has && c.Kind == reply.Run {
-			if err := copyText(c.Command); err != nil {
-				m.status = "copy failed: " + err.Error()
-			} else {
-				m.status = "copied: " + c.Command
-			}
+			m.copyCmd(c)
 		}
 	case "o":
 		if has && c.Kind == reply.Run {
-			m.a.Attach[c.ID] = !m.attach(c.ID)
+			m.toggleAttach(c)
 		}
 	case "enter":
 		return m.send()
 	default:
 		if has && c.Kind == reply.Decide && len(k) == 1 && k[0] >= 'a' && k[0] <= 'h' {
-			i := int(k[0] - 'a')
-			if i < len(c.Options) {
-				if cur, ok := m.a.Choice[c.ID]; ok && cur == i {
-					delete(m.a.Choice, c.ID)
-				} else {
-					m.a.Choice[c.ID] = i
-				}
-			}
+			m.pick(c, int(k[0]-'a'))
 		}
 	}
 	return nil
+}
+
+// pick selects option i of a decide card; picking the same one again undoes it.
+func (m *model) pick(c reply.Card, i int) {
+	if c.Kind != reply.Decide || i < 0 || i >= len(c.Options) {
+		return
+	}
+	if cur, ok := m.a.Choice[c.ID]; ok && cur == i {
+		delete(m.a.Choice, c.ID)
+	} else {
+		m.a.Choice[c.ID] = i
+	}
+	_ = state.Save(stateFile, m.file)
+}
+
+func (m *model) beginWrite(c reply.Card) {
+	m.editing = true
+	m.buf = []rune(m.a.Note[c.ID])
+}
+
+func (m *model) copyCmd(c reply.Card) {
+	if err := copyText(c.Command); err != nil {
+		m.status = "copy failed: " + err.Error()
+	} else {
+		m.status = "copied: " + c.Command
+	}
+}
+
+func (m *model) toggleAttach(c reply.Card) {
+	m.a.Attach[c.ID] = !m.attach(c.ID)
+}
+
+// runCard opens the command in a split (typed, never run). Running it again
+// asks for shift+x (or the "run again" button) so one stray key cannot retype it.
+func (m *model) runCard(c reply.Card, again bool) tea.Cmd {
+	if at, ran := m.ranAt(c.ID); ran && !again {
+		m.status = fmt.Sprintf("already run at %s: press X (shift+x) to run again", at)
+		return nil
+	}
+	return m.openSplit(c)
 }
 
 func (m *model) editKey(msg tea.KeyMsg) tea.Cmd {
@@ -304,7 +674,7 @@ func (m *model) Message() string {
 				parts = append(parts, n)
 			}
 			if len(parts) > 0 {
-				lines = append(lines, fmt.Sprintf("- %s (%s: %s) → %s", c.ID, c.Project, c.Text, strings.Join(parts, " — ")))
+				lines = append(lines, fmt.Sprintf("- %s (%s: %s) → %s", c.ID, c.Project, c.Text, strings.Join(parts, " · ")))
 			}
 		case reply.Run:
 			out, ran := m.outputs[c.ID]
@@ -362,338 +732,4 @@ func copyText(s string) error {
 func homeDir() string {
 	h, _ := os.UserHomeDir()
 	return h
-}
-
-// ---- view ----
-
-func (m *model) View() string {
-	if m.w == 0 {
-		return ""
-	}
-	if m.reading {
-		return m.readView()
-	}
-	header := m.header()
-	footer := m.footer()
-	bodyH := m.h - lipgloss.Height(header) - lipgloss.Height(footer)
-	var body string
-	if m.w >= 110 {
-		leftW := m.w * 36 / 100
-		rightW := m.w - leftW - 3
-		left := m.leftColumn(leftW)
-		right, focusTop := m.rightColumn(rightW)
-		right = clip(right, bodyH, focusTop)
-		left = clip(left, bodyH, 0)
-		gap := theme.On(theme.Ink, theme.Paper).Render(" ")
-		body = lipgloss.JoinHorizontal(lipgloss.Top, gap, left, gap, right)
-	} else {
-		left := m.leftColumn(m.w - 2)
-		right, focusTop := m.rightColumn(m.w - 2)
-		all := lipgloss.JoinVertical(lipgloss.Left, left, right)
-		body = clip(all, bodyH, lipgloss.Height(left)+focusTop)
-	}
-	body = lipgloss.NewStyle().Background(theme.Paper).Width(m.w).Height(bodyH).MaxHeight(bodyH).Render(body)
-	return theme.Fill(lipgloss.JoinVertical(lipgloss.Left, header, body, footer), m.w, m.h)
-}
-
-func (m *model) header() string {
-	bar := theme.On(theme.Ink, theme.Bar)
-	at := ""
-	if !m.in.Reply.At.IsZero() {
-		at = m.in.Reply.At.Local().Format("15:04") + " · "
-	}
-	words := len(strings.Fields(m.in.Reply.Text))
-	left := theme.On(theme.Blue, theme.Bar).Bold(true).Render("firstmate · last reply ") +
-		bar.Foreground(theme.Muted).Render(fmt.Sprintf("%s%d words → %d cards", at, words, len(m.d.Cards)+1))
-	if !m.d.Structured {
-		left += bar.Foreground(theme.Orange).Render("  · no captain-cards block, split by paragraph")
-	}
-	right := bar.Foreground(theme.Muted).Render("r full reply · esc close")
-	pad := m.w - lipgloss.Width(left) - lipgloss.Width(right) - 2
-	if pad < 1 {
-		pad = 1
-	}
-	return bar.Width(m.w).Padding(0, 1).Render(left + bar.Render(strings.Repeat(" ", pad)) + right)
-}
-
-func (m *model) leftColumn(w int) string {
-	paper := theme.On(theme.Ink, theme.Paper)
-	var parts []string
-	tl := theme.On(theme.Purple, theme.Card).Bold(true).Render("TL;DR") + "\n" +
-		theme.On(theme.Ink, theme.Card).Render(wrap(m.d.TLDR, w-4))
-	parts = append(parts, theme.Box(theme.Line, w-2).Render(tl))
-
-	fyis := 0
-	for _, c := range m.d.Cards {
-		if c.Kind == reply.FYI {
-			fyis++
-		}
-	}
-	if fyis > 0 {
-		arrow := "▸"
-		if m.showFYI {
-			arrow = "▾"
-		}
-		parts = append(parts, paper.Foreground(theme.Green).Bold(true).Render(fmt.Sprintf("FYI · %d  ", fyis))+paper.Foreground(theme.Muted).Render("f "+arrow))
-		for _, c := range m.d.Cards {
-			if c.Kind != reply.FYI {
-				continue
-			}
-			text := c.Text
-			if c.Project != "" {
-				text = c.Project + " · " + text
-			}
-			if !m.showFYI {
-				text = firstLine(text, w-6)
-			}
-			parts = append(parts, theme.Box(theme.Line, w-2).Render(theme.On(theme.Ink, theme.Card).Render(wrap(text, w-4))))
-		}
-	}
-	for _, i := range m.act {
-		c := m.d.Cards[i]
-		if out, ok := m.outputs[c.ID]; ok {
-			s := theme.On(theme.Muted, theme.Card).Bold(true).Render("SHELL · "+c.ID) + "\n" +
-				theme.On(theme.Ink, theme.Card).Render("$ "+c.Command) + "\n" +
-				theme.On(theme.Muted, theme.Card).Render(lastLines(out, 6, w-4))
-			parts = append(parts, theme.Box(theme.Line, w-2).Render(s))
-		}
-	}
-	return lipgloss.NewStyle().Background(theme.Paper).Width(w).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
-}
-
-// rightColumn renders decision and run cards and returns the line where the
-// focused card starts, so the caller can scroll to it.
-func (m *model) rightColumn(w int) (string, int) {
-	paper := theme.On(theme.Ink, theme.Paper)
-	var parts []string
-	focusTop, line := 0, 0
-	add := func(s string) {
-		parts = append(parts, s)
-		line += lipgloss.Height(s)
-	}
-	sections := []struct {
-		kind  reply.Kind
-		title string
-		color lipgloss.Color
-	}{{reply.Decide, "DECISIONS", theme.Orange}, {reply.Run, "RUN BY YOU", theme.Green}}
-	for _, s := range sections {
-		n := m.d.Count(s.kind)
-		if n == 0 {
-			continue
-		}
-		add(paper.Foreground(s.color).Bold(true).Render(fmt.Sprintf("%s · %d", s.title, n)))
-		for ai, i := range m.act {
-			c := m.d.Cards[i]
-			if c.Kind != s.kind {
-				continue
-			}
-			if ai == m.focus {
-				focusTop = line
-			}
-			add(m.cardView(c, ai == m.focus, w-2))
-		}
-	}
-	if len(parts) == 0 {
-		add(paper.Foreground(theme.Muted).Render("Nothing needs you in this reply."))
-	}
-	return lipgloss.NewStyle().Background(theme.Paper).Width(w).Render(lipgloss.JoinVertical(lipgloss.Left, parts...)), focusTop
-}
-
-func (m *model) cardView(c reply.Card, focused bool, w int) string {
-	on := func(fg lipgloss.Color) lipgloss.Style { return theme.On(fg, theme.Card) }
-	border := theme.Line
-	var b strings.Builder
-	switch c.Kind {
-	case reply.Decide:
-		if focused {
-			border = theme.Orange
-		}
-		b.WriteString(on(theme.Orange).Bold(true).Render(c.ID) + on(theme.Muted).Render(" "+c.Project) + "\n")
-		b.WriteString(on(theme.Ink).Bold(true).Render(wrap(c.Text, w-4)) + "\n")
-		if c.Why != "" {
-			b.WriteString(on(theme.Muted).Render(wrap(c.Why, w-4)) + "\n")
-		}
-		chosen, has := m.a.Choice[c.ID]
-		var opts []string
-		for i, o := range c.Options {
-			label := fmt.Sprintf(" %c · %s ", 'a'+i, o)
-			st := theme.On(theme.Ink, theme.Bar)
-			if has && chosen == i {
-				st = theme.On(theme.White, theme.Blue).Bold(true)
-				label = strings.TrimRight(label, " ") + " ✓ "
-			}
-			opts = append(opts, st.Render(label))
-		}
-		opts = append(opts, theme.On(theme.Ink, theme.Bar).Render(" w · write "))
-		b.WriteString(joinWrap(opts, w-4, on(theme.Ink).Render(" ")))
-	case reply.Run:
-		risk, riskColor := "read-only", theme.Green
-		if c.Changes {
-			risk, riskColor = "changes things", theme.Orange
-		}
-		if focused {
-			border = riskColor
-		}
-		b.WriteString(on(theme.Green).Bold(true).Render(c.ID) + on(theme.Muted).Render(" "+c.Project+" · ") + on(riskColor).Render(risk) + "\n")
-		if c.Text != "" {
-			b.WriteString(on(theme.Ink).Render(wrap(c.Text, w-4)) + "\n")
-		}
-		b.WriteString(theme.On(theme.Ink, theme.Code).Width(w-4).Render(wrap("$ "+c.Command, w-4)) + "\n")
-		var acts []string
-		if _, ran := m.ranAt(c.ID); ran {
-			acts = append(acts, theme.On(theme.White, theme.Orange).Bold(true).Render(" X · run again in split (typed, not run) "))
-		} else {
-			acts = append(acts, theme.On(theme.White, theme.Green).Bold(true).Render(" x · open in split (typed, not run) "))
-		}
-		acts = append(acts, theme.On(theme.Ink, theme.Bar).Render(" y · copy "))
-		if pane, ok := m.a.Split[c.ID]; ok {
-			if _, ran := m.outputs[c.ID]; ran {
-				if m.attach(c.ID) {
-					acts = append(acts, on(theme.Green).Render(" ✓ output attached (o drops it)"))
-				} else {
-					acts = append(acts, on(theme.Muted).Render(" output not sent (o attaches it)"))
-				}
-			} else {
-				acts = append(acts, on(theme.Muted).Render(" typed in "+pane+", not run yet"))
-			}
-		}
-		b.WriteString(joinWrap(acts, w-4, on(theme.Ink).Render(" ")))
-	}
-	if m.editing && focused {
-		b.WriteString("\n" + theme.On(theme.Ink, theme.Code).Width(w-4).Render(wrap(string(m.buf)+"▏", w-4)))
-	} else if n := m.a.Note[c.ID]; n != "" {
-		b.WriteString("\n" + on(theme.Purple).Render(wrap("✎ "+n, w-4)))
-	}
-	return theme.Box(border, w).Render(b.String())
-}
-
-func (m *model) footer() string {
-	bar := theme.On(theme.Ink, theme.Bar)
-	var left string
-	switch {
-	case m.status != "":
-		left = bar.Foreground(theme.Orange).Render(m.status)
-	case m.editing:
-		left = bar.Foreground(theme.Muted).Render("writing · enter keep · esc cancel · ctrl+u clear")
-	default:
-		preview := m.preview()
-		if preview == "" {
-			preview = "nothing yet"
-		}
-		left = bar.Foreground(theme.Muted).Render("will send: ") + bar.Render(preview)
-	}
-	keys := "tab next · a-h pick · w write · x split · y copy · ⏎ send"
-	if c, ok := m.focused(); ok && c.Kind == reply.Run {
-		if _, ran := m.ranAt(c.ID); ran {
-			keys = "tab next · w write · x already run · X run again · y copy · ⏎ send"
-		}
-	}
-	if m.a.Sent {
-		keys = "already sent once · ⏎ sends again"
-	}
-	right := bar.Foreground(theme.Muted).Render(keys)
-	pad := m.w - lipgloss.Width(left) - lipgloss.Width(right) - 2
-	if pad < 1 {
-		left = firstLine(left, m.w-lipgloss.Width(right)-6)
-		pad = 1
-	}
-	return bar.Width(m.w).Padding(0, 1).Render(left + bar.Render(strings.Repeat(" ", pad)) + right)
-}
-
-func (m *model) preview() string {
-	var parts []string
-	for _, i := range m.act {
-		c := m.d.Cards[i]
-		if o, ok := m.a.Choice[c.ID]; ok && o < len(c.Options) {
-			parts = append(parts, fmt.Sprintf("%s → %c", c.ID, 'a'+o))
-		} else if m.a.Note[c.ID] != "" {
-			parts = append(parts, c.ID+" → ✎")
-		}
-		if _, ran := m.outputs[c.ID]; ran && c.Kind == reply.Run && m.attach(c.ID) {
-			parts = append(parts, c.ID+" output")
-		}
-	}
-	return strings.Join(parts, " · ")
-}
-
-func (m *model) readView() string {
-	text := wrap(m.d.Body, m.w-4)
-	lines := strings.Split(text, "\n")
-	h := m.h - 2
-	if m.scroll > len(lines)-h {
-		m.scroll = max(0, len(lines)-h)
-	}
-	end := min(len(lines), m.scroll+h)
-	bar := theme.On(theme.Ink, theme.Bar)
-	head := bar.Width(m.w).Padding(0, 1).Render(theme.On(theme.Blue, theme.Bar).Bold(true).Render("full reply") + bar.Foreground(theme.Muted).Render("  j/k scroll · r or esc back to cards"))
-	body := theme.On(theme.Ink, theme.Paper).Padding(0, 2).Render(strings.Join(lines[m.scroll:end], "\n"))
-	return theme.Fill(lipgloss.JoinVertical(lipgloss.Left, head, body), m.w, m.h)
-}
-
-// ---- text helpers ----
-
-func wrap(s string, w int) string {
-	if w < 10 {
-		w = 10
-	}
-	return lipgloss.NewStyle().Width(w).Render(s)
-}
-
-func firstLine(s string, w int) string {
-	s = strings.SplitN(s, "\n", 2)[0]
-	r := []rune(s)
-	if w > 1 && len(r) > w {
-		return string(r[:w-1]) + "…"
-	}
-	return s
-}
-
-func lastLines(s string, n, w int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	for i, l := range lines {
-		lines[i] = firstLine(l, w)
-	}
-	return strings.Join(lines, "\n")
-}
-
-// joinWrap lays out chips left to right, wrapping when the row is full.
-func joinWrap(chips []string, w int, gap string) string {
-	var rows []string
-	row, rowW := "", 0
-	for _, c := range chips {
-		cw := lipgloss.Width(c)
-		if rowW > 0 && rowW+1+cw > w {
-			rows = append(rows, row)
-			row, rowW = "", 0
-		}
-		if rowW > 0 {
-			row += gap
-			rowW++
-		}
-		row += c
-		rowW += cw
-	}
-	if row != "" {
-		rows = append(rows, row)
-	}
-	return strings.Join(rows, "\n")
-}
-
-// clip keeps h lines of s, scrolled so line `want` is visible.
-func clip(s string, h, want int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) <= h || h <= 0 {
-		return s
-	}
-	start := 0
-	if want > h/3 {
-		start = want - h/3
-	}
-	if start > len(lines)-h {
-		start = len(lines) - h
-	}
-	return strings.Join(lines[start:start+h], "\n")
 }

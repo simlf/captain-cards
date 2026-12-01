@@ -30,7 +30,7 @@ func run(args ...string) ([]byte, error) {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return out, fmt.Errorf("herdr %s: %s", args[0]+" "+args[1], msg)
+		return out, fmt.Errorf("herdr %s: %s", strings.Join(args[:min(2, len(args))], " "), msg)
 	}
 	return out, nil
 }
@@ -38,6 +38,7 @@ func run(args ...string) ([]byte, error) {
 // Agent is the part of herdr's agent list the plugin needs.
 type Agent struct {
 	PaneID        string `json:"pane_id"`
+	WorkspaceID   string `json:"workspace_id"`
 	Cwd           string `json:"cwd"`
 	ForegroundCwd string `json:"foreground_cwd"`
 	Agent         string `json:"agent"`
@@ -158,5 +159,65 @@ func OpenPopup(plugin, entrypoint string) error {
 // Notify shows a toast.
 func Notify(title, body string) error {
 	_, err := run("notification", "show", title, "--body", body, "--sound", "none")
+	return err
+}
+
+// NotifyAttention shows a toast with herdr's needs-attention sound.
+func NotifyAttention(title, body string) error {
+	_, err := run("notification", "show", title, "--body", body, "--sound", "request")
+	return err
+}
+
+// MetaSource tags everything captain-cards reports as pane or workspace
+// metadata, so it never clashes with another reporter.
+const MetaSource = "captain-cards"
+
+// metaTTLms keeps a stale badge from living forever when the plugin stops
+// running; every settle event refreshes it. 24h is the longest herdr allows.
+const metaTTLms = "86400000"
+
+// WaitingArgs builds the `pane report-metadata` argv that shows label on an
+// agent pane, or clears it when label is empty. agent is the pane's detected
+// agent name ("claude"): herdr only applies the display name and state labels
+// while it matches, so a different agent in the pane is never relabelled.
+func WaitingArgs(pane, agent, label string) []string {
+	args := []string{"pane", "report-metadata", pane, "--source", MetaSource}
+	if label == "" {
+		return append(args, "--clear-display-agent", "--clear-state-labels", "--clear-token", "waiting")
+	}
+	if agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	name := "firstmate"
+	if agent != "" {
+		name = agent
+	}
+	return append(args,
+		"--display-agent", name+" · "+label,
+		"--state-label", "idle="+label+" waiting",
+		"--state-label", "done="+label+" waiting",
+		"--token", "waiting="+label,
+		"--ttl-ms", metaTTLms)
+}
+
+// WorkspaceArgs builds the `workspace report-metadata` argv for the Space row
+// token $waiting (rendered only when the captain's sidebar layout lists it).
+func WorkspaceArgs(workspace, label string) []string {
+	args := []string{"workspace", "report-metadata", workspace, "--source", MetaSource}
+	if label == "" {
+		return append(args, "--clear-token", "waiting")
+	}
+	return append(args, "--token", "waiting="+label, "--ttl-ms", metaTTLms)
+}
+
+// SetWaiting shows (or clears, when label is empty) the waiting count on the
+// captain's pane and workspace: the durable surface herdr offers plugins.
+func SetWaiting(pane, agent, workspace, label string) error {
+	_, err := run(WaitingArgs(pane, agent, label)...)
+	if workspace != "" {
+		if _, werr := run(WorkspaceArgs(workspace, label)...); err == nil {
+			err = werr
+		}
+	}
 	return err
 }

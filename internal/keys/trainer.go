@@ -109,15 +109,22 @@ type trainer struct {
 	typing   bool
 	scroll   int
 	w, h     int
+	embedded bool // opened from the cards popup: esc goes back there
 }
 
 // Train opens the cheat sheet and quiz.
-func Train() error {
+func Train() error { return train(false) }
+
+// TrainFromCards opens the trainer inside the cards popup; closing it goes
+// back to the cards.
+func TrainFromCards() error { return train(true) }
+
+func train(embedded bool) error {
 	bs, prefix, err := Load()
 	if err != nil {
 		return err
 	}
-	t := &trainer{bs: bs, prefix: prefix, p: loadProgress()}
+	t := &trainer{bs: bs, prefix: prefix, p: loadProgress(), embedded: embedded}
 	_, err = tea.NewProgram(t, tea.WithAltScreen()).Run()
 	_ = state.Save(progressFile, t.p)
 	return err
@@ -192,6 +199,13 @@ func (t *trainer) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return t, nil
 }
 
+func (t *trainer) closeHint() string {
+	if t.embedded {
+		return "esc back to the cards"
+	}
+	return "esc close"
+}
+
 func (t *trainer) next() {
 	t.card = pick(t.bs, t.p, t.card.Action)
 	t.revealed = false
@@ -224,7 +238,7 @@ func (t *trainer) View() string {
 	if t.quiz {
 		body, keys = t.quizView(), "space reveal · y knew it · n did not · esc back to list"
 	} else {
-		body, keys = t.listView(t.h-2), "space quiz me · / filter · j/k scroll · esc close"
+		body, keys = t.listView(t.h-2), "space quiz me · / filter · j/k scroll · "+t.closeHint()
 		if t.typing {
 			keys = "filter: " + string(t.filter) + "▏  enter keep · esc clear"
 		}
