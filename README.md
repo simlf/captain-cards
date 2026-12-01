@@ -21,15 +21,66 @@ splits the last reply into:
 Enter sends every answer back to firstmate as one message. Choices and drafts are saved, so
 closing the popup never loses anything.
 
+### Inside the popup
+
+The popup is keyboard first, and the mouse does the same things.
+
+| Screen | Key | What |
+|---|---|---|
+| Decisions | `1` | Every decision, with a ✓ once answered |
+| Run | `2` | Commands only you can run |
+| FYI | `3` | The news lines, in full |
+| Full reply | `4` | The whole reply, scrollable |
+| Shortcuts | `t` | The herdr shortcut trainer, then back to the cards |
+
+- **Nothing is cut.** On a wide popup the left column lists every card with its full question,
+  command and answer wrapped, and the selected card shows in full on the right. On a narrow
+  popup the cards stack in one scrolling column. A scrollbar shows when there is more below.
+- **Keys:** `tab`/`j`/`down` next card (decisions flow into run), `shift+tab`/`k`/`up` previous,
+  `a`-`h` pick, `w` write, `x`/`X` split, `y` copy, `o` attach output, `pgup`/`pgdn` scroll,
+  `?` help, `enter` send, `esc` close. The footer always lists the keys of the screen you are on.
+- **Mouse:** click a card to select it, an option to answer (click again to undo), a tab to
+  switch screen, `x`/`y`/`o`/`w` buttons to act, and `? help`, `⏎ send`, `esc close` in the top
+  bar. The wheel scrolls the pane under the pointer.
+
+### Knowing something waits without opening the popup
+
+When firstmate settles, the `event` hook (it runs on `pane.agent_status_changed`) counts the
+decisions and commands you have not answered yet and:
+
+- shows a toast with the count and the first open question, with herdr's needs-attention
+  sound;
+- marks the firstmate pane durably through herdr's metadata API (`herdr pane report-metadata`):
+  its row in the agent sidebar reads `claude · 2 decisions · 1 command`, its state label
+  reads `2 decisions · 1 command waiting`, and a `$waiting` token is set on the pane and on
+  its workspace. The mark is cleared as soon as you send your answers, or when the next
+  reply asks nothing.
+
+herdr has no native plugin badge, so these are the surfaces it offers plugins. The sidebar
+name works with no config. To see the count in the tab bar of every tab, add this to
+`~/.config/herdr/config.toml`:
+
+```toml
+[ui]
+tab_bar_right = [
+  { type = "command", command = "captain-cards status", interval_seconds = 5, timeout_seconds = 2 },
+]
+```
+
+`captain-cards status` prints `firstmate waits: 2 decisions` and nothing when nothing waits, so
+the entry disappears once you answered. To show it on Space rows instead, add the `$waiting`
+token to `[ui.sidebar.spaces] rows` (and `[ui.sidebar.agents]` for the agent rows). herdr-app
+has no such surface, so there you only get the banner.
+
 ## Two popups
 
 | Key | What |
 |---|---|
 | `prefix+m` (herdr) / `cmd+shift+m` (herdr-app) | Reply cards for firstmate's last reply |
-| `prefix+t` (herdr) | Shortcut trainer: cheat sheet of your herdr keys (defaults + your `config.toml`, with custom commands that shadow a default flagged), and a flashcard quiz that brings back the keys you miss |
+| `prefix+t` (herdr), or `t` inside the cards | Shortcut trainer: cheat sheet of your herdr keys (defaults + your `config.toml`, with custom commands that shadow a default flagged), and a flashcard quiz that brings back the keys you miss |
 
-It also shows one herdr tip a day, and a toast when firstmate settles with a decision or a
-command for you.
+It also shows one herdr tip a day, and a toast and a waiting mark when firstmate settles with
+a decision or a command for you.
 
 ## Install
 
@@ -93,7 +144,8 @@ fyi: web-cache | PR #41 merged
 | `CAPTAIN_CARDS_SESSION` | read this Claude Code session log instead of the captain's |
 | `CAPTAIN_CARDS_STATE` | `~/.local/state/captain-cards` |
 
-`captain-cards show` prints the parsed cards of the last reply; `captain-cards keys --list`
+`captain-cards show` prints the parsed cards of the last reply; `captain-cards status` prints
+what is waiting on you; `captain-cards keys --list`
 prints the cheat sheet.
 
 ## Related
