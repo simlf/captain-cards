@@ -22,6 +22,8 @@ type Captain struct {
 	Cwd       string
 	SessionID string // Claude Code session id when the host knows it
 	Status    string // idle, working, ... when the host knows it
+	Agent     string // detected agent name ("claude") when the host knows it
+	Workspace string // herdr workspace id when the host knows it
 }
 
 // Host is the terminal host captain-cards talks through.
@@ -35,6 +37,12 @@ type Host interface {
 	SplitTyped(c Captain, cmd, cwd string) (string, error)
 	// Read returns a terminal's recent output.
 	Read(id string, lines int) (string, error)
+	// Waiting shows what is waiting on the captain (label like "2 decisions")
+	// in a durable spot of the host UI, or clears it when label is empty.
+	// Hosts without such a surface do nothing.
+	Waiting(c Captain, label string) error
+	// Toast shows a transient notification that asks for attention.
+	Toast(title, body string) error
 }
 
 // Detect picks the host this process runs under.
@@ -56,8 +64,14 @@ func (herdrHost) Captain(home string) (Captain, bool) {
 	if !ok {
 		return Captain{}, false
 	}
-	return Captain{ID: a.PaneID, Cwd: a.Dir(), SessionID: a.SessionID(), Status: a.Status}, true
+	return Captain{ID: a.PaneID, Cwd: a.Dir(), SessionID: a.SessionID(), Status: a.Status, Agent: a.Agent, Workspace: a.WorkspaceID}, true
 }
+
+func (herdrHost) Waiting(c Captain, label string) error {
+	return herdr.SetWaiting(c.ID, c.Agent, c.Workspace, label)
+}
+
+func (herdrHost) Toast(title, body string) error { return herdr.NotifyAttention(title, body) }
 
 func (herdrHost) Prompt(c Captain, text string) error { return herdr.Prompt(c.ID, text) }
 
@@ -214,6 +228,15 @@ func (hcHost) Captain(home string) (Captain, bool) {
 		c.Status = *pick.Status
 	}
 	return c, true
+}
+
+// Waiting is a no-op: herdr-app has no plugin-writable status surface.
+func (hcHost) Waiting(Captain, string) error { return nil }
+
+// Toast is a macOS banner: herdr-app has no toast command of its own.
+func (hcHost) Toast(title, body string) error {
+	script := fmt.Sprintf("display notification %q with title %q sound name \"Ping\"", body, title)
+	return exec.Command("osascript", "-e", script).Run()
 }
 
 func (hcHost) Prompt(c Captain, text string) error {

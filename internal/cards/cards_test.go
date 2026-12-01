@@ -36,8 +36,12 @@ func TestViewAndMessage(t *testing.T) {
 		}
 		m.a.Choice["D1"] = 1
 		m.a.Split["C1"] = "w1:p9"
-		if v := m.View(); !strings.Contains(v, "Apply now or Sunday?") || !strings.Contains(v, "systemctl status | grep db1") {
-			t.Fatalf("width %d view misses cards:\n%s", w, v)
+		if v := plain(m.View()); !strings.Contains(v, "Apply now or Sunday?") {
+			t.Fatalf("width %d decisions view misses the card:\n%s", w, v)
+		}
+		m.switchTo(screenRun)
+		if v := plain(m.View()); !strings.Contains(v, "systemctl status | grep db1") {
+			t.Fatalf("width %d run view misses the command:\n%s", w, v)
 		}
 		msg := m.Message()
 		if !strings.Contains(msg, "D1 (api-worker: Apply now or Sunday?) → Sunday") || !strings.Contains(msg, "192.0.2.10 db1") {

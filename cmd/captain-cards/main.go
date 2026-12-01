@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 	"github.com/simlf/captain-cards/internal/term"
+	"github.com/simlf/captain-cards/internal/waiting"
 )
 
 const pluginID = "captain-cards"
@@ -29,8 +29,9 @@ usage:
   captain-cards keys           herdr shortcut cheat sheet and quiz
   captain-cards keys --list    print the cheat sheet as plain text
   captain-cards open <pane>    open a manifest pane (cards|keys) as a herdr popup
-  captain-cards event          herdr event hook: daily tip, toast when firstmate needs you
+  captain-cards event          herdr event hook: daily tip, waiting mark and toast when firstmate needs you
   captain-cards tip [--force]  show one herdr shortcut as a toast (once a day)
+  captain-cards status         one line "firstmate waits: 2 decisions" (nothing when none), for herdr's tab_bar_right
   captain-cards show           print the parsed cards of the last reply (debug)
 
 env:
@@ -85,6 +86,8 @@ func run(args []string, out io.Writer) error {
 	case "event":
 		_ = keys.Tip(false)
 		return nudge()
+	case "status":
+		return status(out)
 	case "show":
 		in, err := load()
 		if err != nil {
@@ -169,57 +172,75 @@ func modTime(p string) int64 {
 	return st.ModTime().UnixNano()
 }
 
-// nudge toasts once per reply when firstmate has settled and needs the captain.
-func nudge() error {
-	host := term.Detect()
+// latest reads the captain's newest reply, its cards and the saved answers.
+func latest(host term.Host) (term.Captain, reply.Reply, reply.Digest, *state.File, *state.Answers, bool) {
 	home, capt, ok := findCaptain(host)
-	if !ok || (capt.Status != "idle" && capt.Status != "done") {
-		return nil
+	if !ok {
+		return capt, reply.Reply{}, reply.Digest{}, nil, nil, false
 	}
 	path, err := sessionFile(home, capt.SessionID)
 	if err != nil {
-		return nil
+		return capt, reply.Reply{}, reply.Digest{}, nil, nil, false
 	}
 	r, err := reply.FromFile(path)
 	if err != nil || r.Text == "" {
-		return nil
-	}
-	d := reply.Parse(r.Text)
-	nd, nr := d.Count(reply.Decide), d.Count(reply.Run)
-	if nd+nr == 0 {
-		return nil
+		return capt, r, reply.Digest{}, nil, nil, false
 	}
 	f := &state.File{}
 	if err := state.Load("answers.json", f); err != nil {
-		return err
+		return capt, r, reply.Digest{}, nil, nil, false
 	}
-	a := f.For(r.ID())
-	if a.Notified || a.Sent {
+	return capt, r, reply.Parse(r.Text), f, f.For(r.ID()), true
+}
+
+// nudge runs when an agent's status changes. Once firstmate has settled it
+// refreshes the durable "waiting on you" mark on the captain's pane (set while
+// something is open, cleared once answered or when the new reply asks nothing)
+// and toasts once per reply.
+func nudge() error {
+	host := term.Detect()
+	capt, _, d, f, a, ok := latest(host)
+	if !ok || (capt.Status != "idle" && capt.Status != "done") {
+		return nil
+	}
+	w := waiting.Of(d, a)
+	_ = host.Waiting(capt, w.Label())
+	if !w.Any() || a.Notified || a.Sent {
 		return nil
 	}
 	a.Notified = true
 	if err := state.Save("answers.json", f); err != nil {
 		return err
 	}
-	var parts []string
-	if nd > 0 {
-		parts = append(parts, plural(nd, "decision"))
-	}
-	if nr > 0 {
-		parts = append(parts, plural(nr, "command"))
-	}
 	key := "prefix+m"
 	if host.Name() != "herdr" {
 		key = "cmd+shift+m"
 	}
-	return notify(host, "firstmate needs you", strings.Join(parts, " · ")+" · "+key+" opens the cards")
+	return host.Toast("firstmate needs you: "+w.Label(), toastBody(w, key))
 }
 
-func plural(n int, w string) string {
-	if n == 1 {
-		return "1 " + w
+// toastBody leads with the first open question so the toast alone says what
+// firstmate is waiting for.
+func toastBody(w waiting.Count, key string) string {
+	body := key + " opens the cards"
+	if w.First != "" {
+		body = w.First + "  (" + body + ")"
 	}
-	return fmt.Sprintf("%d %ss", n, w)
+	return body
+}
+
+// status prints the waiting count on one line, nothing when nothing waits. It
+// is meant for herdr's tab_bar_right command entries, which show the last line
+// of output and clear the entry when it is empty.
+func status(out io.Writer) error {
+	capt, _, d, _, a, ok := latest(term.Detect())
+	if !ok || (capt.Status != "idle" && capt.Status != "done") {
+		return nil
+	}
+	if w := waiting.Of(d, a); w.Any() {
+		fmt.Fprintln(out, "firstmate waits: "+w.Label())
+	}
+	return nil
 }
 
 func show(in cards.Input, out io.Writer) error {
@@ -238,14 +259,4 @@ func show(in cards.Input, out io.Writer) error {
 		fmt.Fprintln(out)
 	}
 	return nil
-}
-
-// notify shows a toast on the host: herdr's notification, or a macOS banner
-// under herdr-app, which has no toast command of its own.
-func notify(host term.Host, title, body string) error {
-	if host.Name() == "herdr" {
-		return herdr.Notify(title, body)
-	}
-	script := fmt.Sprintf("display notification %q with title %q", body, title)
-	return exec.Command("osascript", "-e", script).Run()
 }
