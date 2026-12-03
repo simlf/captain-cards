@@ -104,3 +104,10 @@ func TestLatestOnlyWakesIsEmpty(t *testing.T) {
 		t.Fatalf("want empty, got %q %v", r.Text, err)
 	}
 }
+
+func TestParseDoneLine(t *testing.T) {
+	d := Parse("```captain-cards\ndone: envoy | Replica count? | extra\ndecide: a | Q?\n```")
+	if len(d.Done) != 1 || d.Done[0].Project != "envoy" || d.Done[0].Text != "Replica count? | extra" || len(d.Cards) != 1 {
+		t.Fatalf("%+v", d)
+	}
+}

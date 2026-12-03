@@ -3,6 +3,7 @@ package cards
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -253,9 +254,9 @@ func (m *model) hints() string {
 				x = "x already run, X run again"
 			}
 		}
-		return x + " · y copy · o attach output · w note · tab next · 1-4 screens · click works too · ⏎ send"
+		return x + " · y copy · o attach output · w note · D dismiss · tab next · 1-4 screens · click works too · ⏎ send"
 	}
-	return "a-h pick · w write · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
+	return "a-h pick · w write · D dismiss · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
 }
 
 func (m *model) footer() []string {
@@ -356,8 +357,13 @@ func (m *model) columnBody(h int) []string {
 	if len(cards) == 0 {
 		b.append(m.emptyNote(w-1, m.emptyText()))
 	}
+	carriedShown := false
 	for n, i := range cards {
 		c := m.d.Cards[i]
+		if c.Carried && !carriedShown {
+			carriedShown = true
+			b.append(m.emptyNote(w-1, stillOpen))
+		}
 		selected := false
 		if c.Kind == reply.FYI {
 			selected = n == m.fyiSel
@@ -376,6 +382,20 @@ func (m *model) columnBody(h int) []string {
 		first = false
 	}
 	return m.viewport(b, 0, 2, w, h, &m.lscroll, m.follow)
+}
+
+const stillOpen = "Still open, from earlier replies (oldest first)"
+
+// age is how long a carried card has waited: "5m", "3h", "2d".
+func age(since int64) string {
+	d := time.Since(time.Unix(since, 0))
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", max(1, int(d.Minutes())))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
 func (m *model) emptyText() string {
@@ -402,8 +422,13 @@ func (m *model) splitBody(h int) []string {
 	if len(cards) == 0 {
 		left.append(m.emptyNote(lw-1, m.emptyText()))
 	}
+	carriedShown := false
 	for n, i := range cards {
 		c := m.d.Cards[i]
+		if c.Carried && !carriedShown {
+			carriedShown = true
+			left.append(m.emptyNote(lw-1, stillOpen))
+		}
 		selected := hasCur && cur.ID == c.ID
 		top := len(left.lines)
 		row := m.listRow(c, selected, lw-1)
@@ -446,6 +471,7 @@ func (m *model) helpView(h int) []string {
 		{"Screens", "1 decisions · 2 run · 3 FYI · 4 full reply · left and right or [ ] switch · f FYI · r full reply · t shortcut trainer"},
 		{"Answer", "a to h pick an option (again to undo) · w write your own · enter sends every answer to firstmate"},
 		{"Run cards", "x opens a shell with the command typed, not run · X run it again · y copy · o attach the output or not"},
+		{"Dismiss", "D (shift+d) drops the selected card for good; sending your answers also closes the cards you answered"},
 		{"Scroll", "pgup, pgdn, ctrl+u, ctrl+d or the mouse wheel"},
 		{"Mouse", "click a card to select it, an option to answer, a tab to switch, a button to act"},
 		{"Close", "esc or q closes (in the full reply it goes back to the cards) · any key closes this help"},
@@ -514,7 +540,11 @@ func (m *model) listRow(c reply.Card, selected bool, w int) block {
 	if selected {
 		cursor = "▶ "
 	}
-	for _, l := range wrapLines(cursor+mark+" "+c.ID+"  "+c.Project, iw) {
+	head := cursor + mark + " " + c.ID + "  " + c.Project
+	if c.Carried {
+		head += " · open " + age(c.Since)
+	}
+	for _, l := range wrapLines(head, iw) {
 		in.add(on(col, theme.Card).Bold(true).Render(l))
 	}
 	for _, l := range wrapLines(c.Text, iw) {
@@ -564,6 +594,12 @@ func (m *model) badge(c reply.Card) (string, lipgloss.Color) {
 // headLine is "D1 project" on the left and the card state on the right.
 func (m *model) headLine(b *block, c reply.Card, idColor lipgloss.Color, extra string, extraColor lipgloss.Color, iw int) {
 	badge, bcol := m.badge(c)
+	if c.Carried {
+		if extra != "" {
+			extra += " · "
+		}
+		extra += "open " + age(c.Since)
+	}
 	left := c.ID + " " + c.Project
 	if extra != "" {
 		left += " · " + extra

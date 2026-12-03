@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/simlf/captain-cards/internal/cards"
 	"github.com/simlf/captain-cards/internal/herdr"
 	"github.com/simlf/captain-cards/internal/keys"
+	"github.com/simlf/captain-cards/internal/open"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 	"github.com/simlf/captain-cards/internal/term"
@@ -190,7 +192,11 @@ func latest(host term.Host) (term.Captain, reply.Reply, reply.Digest, *state.Fil
 	if err := state.Load("answers.json", f); err != nil {
 		return capt, r, reply.Digest{}, nil, nil, false
 	}
-	return capt, r, reply.Parse(r.Text), f, f.For(r.ID()), true
+	d := reply.Parse(r.Text)
+	if err := open.Apply(&d, r.ID(), time.Now()); err != nil {
+		return capt, r, reply.Digest{}, nil, nil, false
+	}
+	return capt, r, d, f, f.For(r.ID()), true
 }
 
 // nudge runs when an agent's status changes. Once firstmate has settled it

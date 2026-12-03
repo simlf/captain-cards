@@ -25,13 +25,16 @@ type Card struct {
 	Why     string   // Decide only
 	Command string   // Run only
 	Changes bool     // Run only: the command changes something (not read-only)
+	Carried bool     // an earlier reply's card, still open
+	Since   int64    // Carried only: unix time it first appeared
 }
 
 // Digest is a reply split into cards.
 type Digest struct {
 	TLDR       string
 	Cards      []Card
-	Structured bool // the reply carried a captain-cards block
+	Done       []Card // done: lines, each retiring the card with the same project and question
+	Structured bool   // the reply carried a captain-cards block
 	Body       string
 }
 
@@ -93,6 +96,10 @@ func Parse(text string) Digest {
 			n[Run]++
 			d.Cards = append(d.Cards, Card{ID: fmt.Sprintf("C%d", n[Run]), Kind: Run, Project: parts[0],
 				Changes: !strings.EqualFold(parts[1], "read"), Text: parts[2], Command: parts[3]})
+		case "done":
+			if parts = fields(val, 2); len(parts) == 2 {
+				d.Done = append(d.Done, Card{Project: parts[0], Text: parts[1]})
+			}
 		case "fyi":
 			parts = fields(val, 2)
 			n[FYI]++
