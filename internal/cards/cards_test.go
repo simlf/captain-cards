@@ -3,9 +3,11 @@ package cards
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/simlf/captain-cards/internal/open"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 )
@@ -78,5 +80,34 @@ func TestRunAgainNeedsShiftX(t *testing.T) {
 				t.Fatalf("status %q", m.status)
 			}
 		})
+	}
+}
+
+func TestDismissDropsCardAndShowsCarriedAge(t *testing.T) {
+	t.Setenv("CAPTAIN_CARDS_STATE", t.TempDir())
+	first := reply.Parse("```captain-cards\ndecide: envoy | Replica count? | 2 ; 3\n```")
+	if err := open.Apply(&first, "r1", time.Now().Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	d := reply.Parse("```captain-cards\ndecide: web | Deploy now? | yes ; no\n```")
+	if err := open.Apply(&d, "r2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	m := &model{d: d, file: &state.File{}, outputs: map[string]string{}, w: 140, h: 40}
+	m.a = m.file.For("r2")
+	m.indexActionable()
+	m.start()
+	v := plain(m.View())
+	if !strings.Contains(v, "Still open") || !strings.Contains(v, "open 3h") || !strings.Contains(v, "Decisions 0/2") {
+		t.Fatalf("view:\n%s", v)
+	}
+	m.focus = 1
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("D")})
+	if len(m.d.Cards) != 1 || m.d.Cards[0].Text != "Deploy now?" {
+		t.Fatalf("%+v", m.d.Cards)
+	}
+	again := reply.Parse("```captain-cards\ndecide: web | Deploy now? | yes ; no\n```")
+	if err := open.Apply(&again, "r2", time.Now()); err != nil || len(again.Cards) != 1 {
+		t.Fatalf("%v %+v", err, again.Cards)
 	}
 }
