@@ -6,7 +6,9 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +44,40 @@ func Key(c reply.Card) string {
 	text := strings.ToLower(strings.Join(strings.Fields(c.Text), " "))
 	sum := sha1.Sum([]byte(strings.ToLower(strings.TrimSpace(c.Project)) + "\x00" + text))
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// StaleAfter is how long a card may stay open before it counts as stale:
+// CAPTAIN_CARDS_STALE_DAYS days, default 2.
+func StaleAfter() time.Duration {
+	if d, err := strconv.Atoi(os.Getenv("CAPTAIN_CARDS_STALE_DAYS")); err == nil && d > 0 {
+		return time.Duration(d) * 24 * time.Hour
+	}
+	return 2 * 24 * time.Hour
+}
+
+// Stale is true for a carried card open longer than StaleAfter.
+func Stale(c reply.Card, now time.Time) bool {
+	return c.Carried && now.Sub(time.Unix(c.Since, 0)) > StaleAfter()
+}
+
+// Prune retires every open card first seen more than older ago and returns how
+// many it retired (or would, when dry). Age counts from first appearance.
+func Prune(older time.Duration, now time.Time, dry bool) (int, error) {
+	f := &File{}
+	if err := state.Load(file, f); err != nil {
+		return 0, err
+	}
+	n := 0
+	for i, e := range f.Entries {
+		if e.State == "" && now.Sub(time.Unix(e.Since, 0)) > older {
+			f.Entries[i].State = Dismissed
+			n++
+		}
+	}
+	if n == 0 || dry {
+		return n, nil
+	}
+	return n, state.Save(file, f)
 }
 
 // Apply merges the digest of reply rid into the store and rewrites d.Cards:

@@ -103,6 +103,15 @@ export CAPTAIN_CARDS_NOTIFY_CMD='terminal-notifier -title {title} -message {body
 
 The command is split on spaces, with no shell, so a title or body with spaces stays one argument.
 
+### Stale cards
+
+A carried card shows how long it has waited (`open 3d`) and reads `stale` once it is older than
+`CAPTAIN_CARDS_STALE_DAYS` days (default 2). In the popup, `S` dismisses every stale card at once.
+Without the popup, `captain-cards prune --older-than 2d` retires open cards first seen longer ago
+than that (`--dry-run` only counts them; without the flag the threshold is the stale one). The
+`notify` toast adds `, K stale cards` when it fires and stale cards exist; stale cards alone never
+trigger a toast.
+
 ## Two popups
 
 | Key | What |
@@ -174,6 +183,7 @@ fyi: web-cache | PR #41 merged
 | `CAPTAIN_CARDS_HOME` | `~/code/firstmate` on herdr; the captain terminal's folder on herdr-app |
 | `CAPTAIN_CARDS_SESSION` | read this Claude Code session log instead of the captain's |
 | `CAPTAIN_CARDS_STATE` | `~/.local/state/captain-cards` |
+| `CAPTAIN_CARDS_STALE_DAYS` | `2` |
 | `CAPTAIN_CARDS_NOTIFY_CMD` | none; fallback toast command for `notify` when herdr is unreachable |
 
 `captain-cards show` prints the parsed cards of the last reply; `captain-cards status` prints

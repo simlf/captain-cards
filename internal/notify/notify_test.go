@@ -45,6 +45,15 @@ func TestMarkerMakesNotifyIdempotent(t *testing.T) {
 	}
 }
 
+func TestWithStale(t *testing.T) {
+	if got := WithStale("1 decision waiting", 3); got != "1 decision waiting, 3 stale cards" {
+		t.Fatal(got)
+	}
+	if WithStale("", 3) != "" || WithStale("x", 0) != "x" {
+		t.Fatal("stale alone must not make a toast")
+	}
+}
+
 func TestRememberKeepsNewest(t *testing.T) {
 	var m Marker
 	for i := 0; i < keep+5; i++ {

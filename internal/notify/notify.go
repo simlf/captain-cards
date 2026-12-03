@@ -71,6 +71,14 @@ func Body(decisions, commands int) string {
 	return strings.Join(parts, ", ") + " waiting"
 }
 
+// WithStale adds ", K stale cards" to a non-empty toast body.
+func WithStale(body string, stale int) string {
+	if body == "" || stale == 0 {
+		return body
+	}
+	return body + ", " + waiting.Plural(stale, "stale card")
+}
+
 // Remember appends keys to the marker, keeping the newest.
 func (m *Marker) Remember(keys []string) {
 	m.Keys = append(m.Keys, keys...)
