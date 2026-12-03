@@ -13,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/simlf/captain-cards/internal/keys"
+	"github.com/simlf/captain-cards/internal/open"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
 	"github.com/simlf/captain-cards/internal/term"
@@ -75,15 +76,14 @@ type model struct {
 // Run starts the popup and returns a line to print after it closes.
 func Run(in Input) (string, error) {
 	m := &model{in: in, d: reply.Parse(in.Reply.Text), file: &state.File{}, outputs: map[string]string{}}
+	if err := open.Apply(&m.d, in.Reply.ID(), time.Now()); err != nil {
+		return "", err
+	}
 	if err := state.Load(stateFile, m.file); err != nil {
 		return "", err
 	}
 	m.a = m.file.For(in.Reply.ID())
-	for i, c := range m.d.Cards {
-		if c.Kind != reply.FYI {
-			m.act = append(m.act, i)
-		}
-	}
+	m.indexActionable()
 	m.captureOutputs()
 	m.start()
 	var err error
@@ -103,6 +103,34 @@ func Run(in Input) (string, error) {
 	_ = state.Save(stateFile, m.file)
 	m.syncWaiting()
 	return m.quitMsg, err
+}
+
+func (m *model) indexActionable() {
+	m.act = m.act[:0]
+	for i, c := range m.d.Cards {
+		if c.Kind != reply.FYI {
+			m.act = append(m.act, i)
+		}
+	}
+}
+
+// dismiss drops a card from the list for good: it will not come back carried.
+func (m *model) dismiss(c reply.Card) {
+	if err := open.Mark(open.Key(c), open.Dismissed); err != nil {
+		m.status = "could not dismiss: " + err.Error()
+		return
+	}
+	kept := m.d.Cards[:0:0]
+	for _, o := range m.d.Cards {
+		if o.ID != c.ID {
+			kept = append(kept, o)
+		}
+	}
+	m.d.Cards = kept
+	m.indexActionable()
+	m.focus = max(0, min(m.focus, len(m.act)-1))
+	m.switchTo(m.tab)
+	m.status = "dismissed " + c.ID
 }
 
 // syncWaiting refreshes the durable "waiting on you" mark in the host UI.
@@ -542,6 +570,10 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		if has && c.Kind == reply.Run {
 			m.copyCmd(c)
 		}
+	case "D":
+		if has {
+			m.dismiss(c)
+		}
 	case "o":
 		if has && c.Kind == reply.Run {
 			m.toggleAttach(c)
@@ -716,6 +748,11 @@ func (m *model) send() tea.Cmd {
 		return nil
 	}
 	m.a.Sent = true
+	for _, i := range m.act {
+		if c := m.d.Cards[i]; waiting.Answered(c, m.a) {
+			_ = open.Mark(open.Key(c), open.Answered)
+		}
+	}
 	m.quitMsg = "Sent to firstmate."
 	return tea.Quit
 }
