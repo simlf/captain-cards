@@ -434,8 +434,8 @@ func (m *model) splitBody(h int) []string {
 
 func (m *model) replyBody(h int) []string {
 	var b block
-	for _, l := range wrapLines(m.d.Body, m.w-6) {
-		b.add(on(theme.Ink, theme.Paper).Render("  " + l))
+	for _, l := range renderMarkdown(m.d.Body, m.w-4) {
+		b.add(on(theme.Ink, theme.Paper).Render("  ") + l)
 	}
 	return m.viewport(b, 0, 2, m.w, h, &m.rscroll, false)
 }
