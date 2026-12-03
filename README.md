@@ -72,6 +72,37 @@ the entry disappears once you answered. To show it on Space rows instead, add th
 token to `[ui.sidebar.spaces] rows` (and `[ui.sidebar.agents]` for the agent rows). herdr-app
 has no such surface, so there you only get the banner.
 
+### Notify after every reply (Claude Code Stop hook)
+
+`captain-cards notify` reads the latest reply, counts the decisions and commands that are new
+since the last toast and shows one toast, `captain-cards` / `2 decisions, 1 command waiting`
+(zero parts are left out, nothing shows when nothing is new). It prints nothing, always exits 0,
+logs errors on stderr, and the same reply twice gives one toast (the marker is
+`notified.json` in the state dir, keyed by card). `captain-cards notify --dry-run` prints the
+toast text and sends nothing.
+
+Add this to the firstmate Claude Code `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "captain-cards notify", "timeout": 5 } ] }
+    ]
+  }
+}
+```
+
+Delivery: `herdr notification.show` when herdr answers (`HERDR_BIN_PATH` or `herdr` on the
+PATH). Otherwise it runs `CAPTAIN_CARDS_NOTIFY_CMD`, with `{title}` and `{body}` replaced:
+
+```sh
+export CAPTAIN_CARDS_NOTIFY_CMD='terminal-notifier -title {title} -message {body}'
+# Linux: export CAPTAIN_CARDS_NOTIFY_CMD='notify-send {title} {body}'
+```
+
+The command is split on spaces, with no shell, so a title or body with spaces stays one argument.
+
 ## Two popups
 
 | Key | What |
@@ -143,6 +174,7 @@ fyi: web-cache | PR #41 merged
 | `CAPTAIN_CARDS_HOME` | `~/code/firstmate` on herdr; the captain terminal's folder on herdr-app |
 | `CAPTAIN_CARDS_SESSION` | read this Claude Code session log instead of the captain's |
 | `CAPTAIN_CARDS_STATE` | `~/.local/state/captain-cards` |
+| `CAPTAIN_CARDS_NOTIFY_CMD` | none; fallback toast command for `notify` when herdr is unreachable |
 
 `captain-cards show` prints the parsed cards of the last reply; `captain-cards status` prints
 what is waiting on you; `captain-cards keys --list`
