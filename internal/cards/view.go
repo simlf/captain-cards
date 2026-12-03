@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/simlf/captain-cards/internal/open"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/theme"
 	"github.com/simlf/captain-cards/internal/waiting"
@@ -254,9 +255,9 @@ func (m *model) hints() string {
 				x = "x already run, X run again"
 			}
 		}
-		return x + " · y copy · p open PR · o attach output · w note · D dismiss · tab next · 1-4 screens · click works too · ⏎ send"
+		return x + " · y copy · p open PR · o attach output · w note · D dismiss · S dismiss stale · tab next · 1-4 screens · click works too · ⏎ send"
 	}
-	return "a-h pick · w write · p open PR · D dismiss · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
+	return "a-h pick · w write · p open PR · D dismiss · S dismiss stale · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
 }
 
 func (m *model) footer() []string {
@@ -384,6 +385,15 @@ func (m *model) columnBody(h int) []string {
 	return m.viewport(b, 0, 2, w, h, &m.lscroll, m.follow)
 }
 
+// openAge is "open 3d", plus "stale" past the threshold.
+func openAge(c reply.Card) string {
+	s := "open " + age(c.Since)
+	if open.Stale(c, time.Now()) {
+		s += " · stale"
+	}
+	return s
+}
+
 const stillOpen = "Still open, from earlier replies (oldest first)"
 
 // age is how long a carried card has waited: "5m", "3h", "2d".
@@ -472,7 +482,7 @@ func (m *model) helpView(h int) []string {
 		{"Answer", "a to h pick an option (again to undo) · w write your own · enter sends every answer to firstmate"},
 		{"Run cards", "x opens a shell with the command typed, not run · X run it again · y copy · o attach the output or not"},
 		{"PR links", "p opens a pull request listed on the card in the browser (a number picks one of several) · click a link, or ctrl/cmd-click it in terminals that support links"},
-		{"Dismiss", "D (shift+d) drops the selected card for good; sending your answers also closes the cards you answered"},
+		{"Dismiss", "D (shift+d) drops the selected card for good; sending your answers also closes the cards you answered. S dismisses every stale card (open longer than CAPTAIN_CARDS_STALE_DAYS, default 2)"},
 		{"Scroll", "pgup, pgdn, ctrl+u, ctrl+d or the mouse wheel"},
 		{"Mouse", "click a card to select it, an option to answer, a tab to switch, a button to act"},
 		{"Close", "esc or q closes (in the full reply it goes back to the cards) · any key closes this help"},
@@ -543,7 +553,7 @@ func (m *model) listRow(c reply.Card, selected bool, w int) block {
 	}
 	head := cursor + mark + " " + c.ID + "  " + c.Project
 	if c.Carried {
-		head += " · open " + age(c.Since)
+		head += " · " + openAge(c)
 	}
 	for _, l := range wrapLines(head, iw) {
 		in.add(on(col, theme.Card).Bold(true).Render(l))
@@ -599,7 +609,7 @@ func (m *model) headLine(b *block, c reply.Card, idColor lipgloss.Color, extra s
 		if extra != "" {
 			extra += " · "
 		}
-		extra += "open " + age(c.Since)
+		extra += openAge(c)
 	}
 	left := c.ID + " " + c.Project
 	if extra != "" {
