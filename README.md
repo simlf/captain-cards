@@ -37,8 +37,12 @@ The popup is keyboard first, and the mouse does the same things.
   command and answer wrapped, and the selected card shows in full on the right. On a narrow
   popup the cards stack in one scrolling column. A scrollbar shows when there is more below.
 - **Keys:** `tab`/`j`/`down` next card (decisions flow into run), `shift+tab`/`k`/`up` previous,
-  `a`-`h` pick, `w` write, `x`/`X` split, `y` copy, `o` attach output, `pgup`/`pgdn` scroll,
+  `a`-`h` pick, `w` write, `x`/`X` split, `y` copy, `o` attach output, `p` open a listed PR in
+  the browser (a number picks one of several), `pgup`/`pgdn` scroll,
   `?` help, `enter` send, `esc` close. The footer always lists the keys of the screen you are on.
+- **PR links:** a card that mentions `https://github.com/<owner>/<repo>/pull/<n>` lists it as a
+  terminal hyperlink; click it, or `p` on the card. pr-deck has no way to take a PR URL, so
+  there is no pr-deck open.
 - **Mouse:** click a card to select it, an option to answer (click again to undo), a tab to
   switch screen, `x`/`y`/`o`/`w` buttons to act, and `? help`, `⏎ send`, `esc close` in the top
   bar. The wheel scrolls the pane under the pointer.
