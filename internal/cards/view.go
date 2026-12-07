@@ -246,7 +246,7 @@ func (m *model) hints() string {
 	case m.tab == screenReply:
 		return "j/k or wheel scroll · pgup/pgdn page · esc back to the cards · 1-4 screens"
 	case m.tab == screenFYI:
-		return "j/k next · wheel scroll · 1-4 or ←/→ screens · f back · ⏎ send everything · esc close"
+		return "p open PR · j/k next · wheel scroll · 1-4 or ←/→ screens · f back · ⏎ send everything · esc close"
 	case m.tab == screenRun:
 		x := "x open in split"
 		if c, ok := m.focused(); ok {
@@ -254,9 +254,9 @@ func (m *model) hints() string {
 				x = "x already run, X run again"
 			}
 		}
-		return x + " · y copy · o attach output · w note · D dismiss · tab next · 1-4 screens · click works too · ⏎ send"
+		return x + " · y copy · p open PR · o attach output · w note · D dismiss · tab next · 1-4 screens · click works too · ⏎ send"
 	}
-	return "a-h pick · w write · D dismiss · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
+	return "a-h pick · w write · p open PR · D dismiss · tab or j/k next card · 1-4 or ←/→ screens · click works too · ⏎ send"
 }
 
 func (m *model) footer() []string {
@@ -471,6 +471,7 @@ func (m *model) helpView(h int) []string {
 		{"Screens", "1 decisions · 2 run · 3 FYI · 4 full reply · left and right or [ ] switch · f FYI · r full reply · t shortcut trainer"},
 		{"Answer", "a to h pick an option (again to undo) · w write your own · enter sends every answer to firstmate"},
 		{"Run cards", "x opens a shell with the command typed, not run · X run it again · y copy · o attach the output or not"},
+		{"PR links", "p opens a pull request listed on the card in the browser (a number picks one of several) · click a link, or ctrl/cmd-click it in terminals that support links"},
 		{"Dismiss", "D (shift+d) drops the selected card for good; sending your answers also closes the cards you answered"},
 		{"Scroll", "pgup, pgdn, ctrl+u, ctrl+d or the mouse wheel"},
 		{"Mouse", "click a card to select it, an option to answer, a tab to switch, a button to act"},
@@ -743,6 +744,7 @@ func (m *model) cardBlock(c reply.Card, focused bool, w int) block {
 			in.add(on(theme.Ink, theme.Card).Render(l))
 		}
 	}
+	m.prLines(&in, c, iw)
 	box := in.boxed(border, w)
 	if c.Kind == reply.FYI {
 		for y := range box.lines {
@@ -756,4 +758,25 @@ func (m *model) cardBlock(c reply.Card, focused bool, w int) block {
 		}
 	}
 	return box
+}
+
+// prLines lists the card's PR links, clickable and as terminal hyperlinks.
+func (m *model) prLines(b *block, c reply.Card, iw int) {
+	urls := c.PRURLs()
+	if len(urls) == 0 {
+		return
+	}
+	b.add("")
+	for i, u := range urls {
+		label := "p  ↗ " + prLabel(u)
+		if len(urls) > 1 {
+			label = fmt.Sprintf("p %d ↗ %s", i+1, prLabel(u))
+		}
+		link := "\x1b]8;;" + u + "\x1b\\" + on(theme.Blue, theme.Card).Underline(true).Render(label) + "\x1b]8;;\x1b\\"
+		if len(urls) > 1 {
+			b.addAct(link, action{kind: actOpenPR, id: c.ID, n: i})
+		} else {
+			b.addAct(link, action{kind: actOpenPR, id: c.ID})
+		}
+	}
 }

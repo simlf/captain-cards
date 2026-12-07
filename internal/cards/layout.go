@@ -21,6 +21,7 @@ const (
 	actRun            // id is the card, n=1 means run again
 	actCopy           // id is the card
 	actAttach         // id is the card
+	actOpenPR         // id is the card, n the link
 	actSend
 	actClose
 	actHelp

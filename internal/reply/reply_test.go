@@ -111,3 +111,19 @@ func TestParseDoneLine(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 }
+
+func TestPRURLs(t *testing.T) {
+	c := Card{
+		Text:    "see https://github.com/acme/api/pull/12, and https://github.com/acme/api/pull/12.",
+		Why:     "also https://github.com/acme/web.app/pull/7/files",
+		Options: []string{"https://github.com/acme/issues/3 is no PR", "merge https://github.com/a-b/c_d/pull/99"},
+	}
+	want := []string{"https://github.com/acme/api/pull/12", "https://github.com/acme/web.app/pull/7", "https://github.com/a-b/c_d/pull/99"}
+	got := c.PRURLs()
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if len((Card{Text: "no link"}).PRURLs()) != 0 {
+		t.Fatal("expected none")
+	}
+}

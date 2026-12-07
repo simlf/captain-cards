@@ -156,3 +156,20 @@ func firstParagraph(s string) string {
 	}
 	return ""
 }
+
+var prURL = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
+
+// PRURLs lists the distinct pull request URLs in a card's text, in order.
+func (c Card) PRURLs() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range append([]string{c.Text, c.Why, c.Command}, c.Options...) {
+		for _, u := range prURL.FindAllString(s, -1) {
+			if !seen[u] {
+				seen[u] = true
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
