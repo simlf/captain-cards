@@ -134,6 +134,19 @@ func (m *model) dismiss(c reply.Card) {
 	m.status = "dismissed " + c.ID
 }
 
+// dismissStale drops every carried card older than the stale threshold.
+func (m *model) dismissStale() {
+	now := time.Now()
+	n := 0
+	for _, c := range append([]reply.Card(nil), m.d.Cards...) {
+		if open.Stale(c, now) {
+			m.dismiss(c)
+			n++
+		}
+	}
+	m.status = fmt.Sprintf("dismissed %d stale", n)
+}
+
 // syncWaiting refreshes the durable "waiting on you" mark in the host UI.
 func (m *model) syncWaiting() {
 	if !m.in.Found {
@@ -639,6 +652,8 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		if has {
 			m.dismiss(c)
 		}
+	case "S":
+		m.dismissStale()
 	case "o":
 		if has && c.Kind == reply.Run {
 			m.toggleAttach(c)

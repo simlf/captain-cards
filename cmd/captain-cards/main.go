@@ -9,12 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/simlf/captain-cards/internal/cards"
 	"github.com/simlf/captain-cards/internal/herdr"
 	"github.com/simlf/captain-cards/internal/keys"
+	"github.com/simlf/captain-cards/internal/notify"
 	"github.com/simlf/captain-cards/internal/open"
 	"github.com/simlf/captain-cards/internal/reply"
 	"github.com/simlf/captain-cards/internal/state"
@@ -34,12 +36,16 @@ usage:
   captain-cards event          herdr event hook: daily tip, waiting mark and toast when firstmate needs you
   captain-cards tip [--force]  show one herdr shortcut as a toast (once a day)
   captain-cards status         one line "firstmate waits: 2 decisions" (nothing when none), for herdr's tab_bar_right
+  captain-cards notify [--dry-run]  toast the new decisions and commands of the last reply (Claude Code Stop hook)
+  captain-cards prune --older-than 2d [--dry-run]  retire open cards first seen longer ago than that
   captain-cards show           print the parsed cards of the last reply (debug)
 
 env:
   CAPTAIN_CARDS_HOME     firstmate home (default ~/code/firstmate)
   CAPTAIN_CARDS_SESSION  a Claude Code session .jsonl to read instead of the captain's
   CAPTAIN_CARDS_STATE    state dir (default ~/.local/state/captain-cards)
+  CAPTAIN_CARDS_STALE_DAYS  days before an open card is stale (default 2)
+  CAPTAIN_CARDS_NOTIFY_CMD  fallback toast command when herdr is unreachable, e.g. "terminal-notifier -title {title} -message {body}"
 `
 
 func main() {
@@ -90,6 +96,11 @@ func run(args []string, out io.Writer) error {
 		return nudge()
 	case "status":
 		return status(out)
+	case "prune":
+		return prune(args, out)
+	case "notify":
+		notifyNew(out, len(args) > 0 && args[0] == "--dry-run")
+		return nil
 	case "show":
 		in, err := load()
 		if err != nil {
@@ -223,6 +234,85 @@ func nudge() error {
 		key = "cmd+shift+m"
 	}
 	return host.Toast("firstmate needs you: "+w.Label(), toastBody(w, key))
+}
+
+func prune(args []string, out io.Writer) error {
+	older, dry := open.StaleAfter(), false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--dry-run":
+			dry = true
+		case "--older-than":
+			i++
+			if i == len(args) {
+				return errors.New("--older-than needs a value like 2d or 36h")
+			}
+			d, err := parseAge(args[i])
+			if err != nil {
+				return err
+			}
+			older = d
+		default:
+			return fmt.Errorf("unknown prune flag %q", args[i])
+		}
+	}
+	n, err := open.Prune(older, time.Now(), dry)
+	verb := "retired"
+	if dry {
+		verb = "would retire"
+	}
+	fmt.Fprintf(out, "%s %s\n", verb, waiting.Plural(n, "card"))
+	return err
+}
+
+// parseAge reads "2d" or any Go duration such as "36h".
+func parseAge(s string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("bad age %q", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("bad age %q", s)
+	}
+	return d, nil
+}
+
+// notifyNew runs as a Claude Code Stop hook: it never fails and prints
+// nothing except in dry-run. The marker is saved before delivery so a slow or
+// failing toast is never repeated.
+func notifyNew(out io.Writer, dry bool) {
+	in, err := load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "captain-cards notify:", err)
+		return
+	}
+	var f state.File
+	var m notify.Marker
+	_ = state.Load("answers.json", &f)
+	_ = state.Load(notify.File, &m)
+	dec, cmd, keys := notify.New(reply.Parse(in.Reply.Text), f.Replies[in.Reply.ID()], m)
+	body := notify.Body(dec, cmd)
+	if body == "" {
+		return
+	}
+	if n, err := open.Prune(open.StaleAfter(), time.Now(), true); err == nil {
+		body = notify.WithStale(body, n)
+	}
+	if dry {
+		fmt.Fprintln(out, pluginID+": "+body)
+		return
+	}
+	m.Remember(keys)
+	if err := state.Save(notify.File, m); err != nil {
+		fmt.Fprintln(os.Stderr, "captain-cards notify:", err)
+	}
+	if err := notify.Deliver(pluginID, body, os.Getenv("CAPTAIN_CARDS_NOTIFY_CMD")); err != nil {
+		fmt.Fprintln(os.Stderr, "captain-cards notify:", err)
+	}
 }
 
 // toastBody leads with the first open question so the toast alone says what

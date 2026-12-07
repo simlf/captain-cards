@@ -32,6 +32,10 @@ Rules:
   replies drop it, until the captain answers or dismisses it or a `done` line
   retires it. Write `done` when the matter is settled outside the cards; it
   matches on project and question text (case and spacing ignored).
+- Reconcile carried cards in every reply: for each card in "Still open" that
+  the captain already answered, or that is settled elsewhere (merged, decided
+  in chat, no longer relevant), add a `done` line. Cards open longer than two
+  days are stale: either re-ask them in the reply or retire them with `done`.
 - Use `-` as the project when no task is involved.
 - Leave the block out when the reply has nothing to decide, run or report.
 - The prose above the block stays as it is; the block repeats, it does not
