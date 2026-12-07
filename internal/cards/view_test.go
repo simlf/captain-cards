@@ -361,3 +361,21 @@ func TestAnsweredCardsAreMarked(t *testing.T) {
 		t.Fatalf("counters missing:\n%s", v)
 	}
 }
+
+func TestPRKey(t *testing.T) {
+	m := newModel(t, "x\n\n```captain-cards\nfyi: web | merged https://github.com/a/b/pull/1 and https://github.com/a/b/pull/2\ndecide: d | pick? | a ; b\n```", 100, 30)
+	m.switchTo(screenFYI)
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if len(m.picking) != 2 || !strings.Contains(m.status, "2 a/b#2") {
+		t.Fatalf("picking=%v status=%q", m.picking, m.status)
+	}
+	m.pickURL("x")
+	if m.picking != nil {
+		t.Fatal("pick list not cleared")
+	}
+	m.switchTo(screenDecisions)
+	m.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if m.status != "no pull request link on this card" {
+		t.Fatalf("status=%q", m.status)
+	}
+}

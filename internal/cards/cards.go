@@ -62,7 +62,8 @@ type model struct {
 	status  string
 	w, h    int
 	quitMsg string
-	keysReq bool // the captain asked for the shortcut trainer
+	keysReq bool     // the captain asked for the shortcut trainer
+	picking []string // PR URLs waiting for a number key
 
 	// scrolling and mouse: set by View, used by Update
 	lscroll, dscroll, rscroll int
@@ -223,6 +224,64 @@ func (m *model) focused() (reply.Card, bool) {
 	return m.d.Cards[m.act[m.focus]], true
 }
 
+// selected is the card under the cursor on the current screen, FYI included.
+func (m *model) selected() reply.Card {
+	if m.tab == screenFYI {
+		if on := m.onScreen(screenFYI); m.fyiSel < len(on) {
+			return m.d.Cards[on[m.fyiSel]]
+		}
+	}
+	c, _ := m.focused()
+	return c
+}
+
+// openPR opens the card's PR in the browser; with several it asks for a number.
+func (m *model) openPR(c reply.Card) {
+	switch urls := c.PRURLs(); len(urls) {
+	case 0:
+		m.status = "no pull request link on this card"
+	case 1:
+		m.browse(urls[0])
+	default:
+		m.picking = urls
+		m.status = "open which PR? " + pickList(urls) + " · esc cancels"
+	}
+}
+
+func (m *model) pickURL(k string) {
+	urls := m.picking
+	m.picking, m.status = nil, ""
+	if n := int(k[0]-'1') + 1; len(k) == 1 && n >= 1 && n <= len(urls) {
+		m.browse(urls[n-1])
+	}
+}
+
+func (m *model) browse(u string) {
+	bin := "open"
+	if _, err := exec.LookPath(bin); err != nil {
+		bin = "xdg-open"
+	}
+	if err := exec.Command(bin, u).Start(); err != nil {
+		m.status = "cannot open " + u + ": " + err.Error()
+		return
+	}
+	m.status = "opened " + prLabel(u)
+}
+
+// prLabel is "owner/repo#n" for a pull request URL.
+func prLabel(u string) string {
+	p := strings.Split(strings.TrimPrefix(u, "https://github.com/"), "/")
+	return p[0] + "/" + p[1] + "#" + p[3]
+}
+
+func pickList(urls []string) string {
+	var parts []string
+	for i, u := range urls {
+		parts = append(parts, fmt.Sprintf("%d %s", i+1, prLabel(u)))
+	}
+	return strings.Join(parts, " · ")
+}
+
 // kindOf is the card kind a screen lists.
 func kindOf(s screen) reply.Kind {
 	switch s {
@@ -380,6 +439,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.editing {
 			return m, m.editKey(msg)
 		}
+		if m.picking != nil {
+			m.pickURL(msg.String())
+			return m, nil
+		}
 		return m, m.key(msg)
 	case tea.MouseMsg:
 		return m, m.mouse(msg)
@@ -455,7 +518,7 @@ func (m *model) do(a action) tea.Cmd {
 	case actKeys:
 		m.keysReq = true
 		return tea.Quit
-	case actSelect, actPick, actWrite, actRun, actCopy, actAttach:
+	case actSelect, actPick, actWrite, actRun, actCopy, actAttach, actOpenPR:
 		if !m.selectCard(a.id) {
 			return nil
 		}
@@ -471,6 +534,8 @@ func (m *model) do(a action) tea.Cmd {
 			m.copyCmd(c)
 		case actAttach:
 			m.toggleAttach(c)
+		case actOpenPR:
+			m.openPR(c)
 		}
 	}
 	return nil
@@ -578,6 +643,8 @@ func (m *model) key(msg tea.KeyMsg) tea.Cmd {
 		if has && c.Kind == reply.Run {
 			m.toggleAttach(c)
 		}
+	case "p":
+		m.openPR(m.selected())
 	case "enter":
 		return m.send()
 	default:
