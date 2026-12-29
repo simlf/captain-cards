@@ -1,5 +1,7 @@
 # captain-cards
 
+This project is no longer maintained. captain-cards was a personal tool I built in late 2026: a herdr plugin that turned the long replies of a coding-agent crew into answerable cards in a terminal popup. I now use Infinitary, which replaced it for me, so the code stays here as it stood, with no fixes or support planned. It is kept as a work sample: a keyboard-and-mouse terminal UI in Go (Bubble Tea), a small plain-text card protocol, a herdr plugin, and its tests.
+
 A [herdr](https://herdr.dev) plugin for people who run a crew of coding agents through
 [firstmate](https://github.com/kunchenguid/firstmate): it turns firstmate's long replies into
 answerable cards, and teaches you herdr's shortcuts.
@@ -196,7 +198,7 @@ prints the cheat sheet.
 
 ## Related
 
-- [pr-deck](https://github.com/simlf/pr-deck) — the board of your open PRs, grouped by topic,
+- pr-deck — the board of your open PRs, grouped by topic,
   with eng → prod merge order. captain-cards answers firstmate; pr-deck shows what to merge and
   when. Both run as herdr popups (`prefix+d` for pr-deck) and read the same Claude Code
   transcripts. Planned: a landing tab in the cards that takes pr-deck's ready-to-merge order,
